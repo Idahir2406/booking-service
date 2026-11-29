@@ -25,6 +25,7 @@ import {
   Logger,
   NotFoundException,
   Optional,
+  ServiceUnavailableException,
   UnprocessableEntityException,
 } from "@nestjs/common";
 import { Cron, CronExpression } from "@nestjs/schedule";
@@ -36,6 +37,36 @@ import { Site } from "@/src/types/site.types";
 import { AvailabilityEntity } from "../../availability/entities/availability.entity";
 import { AvailabilityService } from "../../availability/services/availability.service";
 import { BlocksService } from "../../blocks/services/blocks.service";
+import { IcalCronsService } from "../../ical/services/ical-crons.service";
+import {
+  buildDogRemarks,
+  clientReferenceFor,
+} from "../../provider-reservations/domain/provider-reservation.util";
+import type { ProviderBookingRecord } from "../../provider-reservations/domain/provider-reservation.types";
+import {
+  ProviderError,
+  ProviderOfferExpiredError,
+  ProviderUnavailableError,
+} from "../../providers/domain/provider.errors";
+import type {
+  PrebookResult,
+  ProviderRateOffer,
+} from "../../providers/domain/provider.types";
+import {
+  decideProviderRoomPrice,
+  needsProviderReconfirmation,
+} from "../../providers/domain/provider-room-pricing";
+import { providerBoardCodeFor } from "../../providers/domain/provider-room-match";
+import { ProviderOfferEntity } from "../../providers/entities/provider-offer.entity";
+import type { ProviderPropertyEntity } from "../../providers/entities/provider-property.entity";
+import {
+  PROVIDER_LIVE_REASON,
+  type ProviderLiveCancellation,
+  ProviderRoomRatesService,
+  resolveChildrenAges,
+  toLiveCancellation,
+} from "../../providers/services/provider-room-rates.service";
+import { isProviderMode } from "../../site-wizard/utils/provider-managed.utils";
 import { type Actor, actors } from "../../payments/domain/audit-actor";
 import {
   buildCheckoutPriceLines,
@@ -88,6 +119,7 @@ import {
   isDeferredUnpaid,
   isReservationBlockingInventory,
   parseIsoDateAtUtcMidnight,
+  resolveCheckoutExpiry,
   resolvePendingTtlMs,
 } from "../utils/reservation-policy.util";
 import {
@@ -110,6 +142,7 @@ import {
   verifyTravelerToken,
 } from "../utils/traveler-token.util";
 import { HostPayoutBlockService } from "./host-payout-block.service";
+import { ReservationEmailService } from "./reservation-email.service";
 import { ReservationEventService } from "./reservation-event.service";
 import { ReservationQuoteContextService } from "./reservation-quote-context.service";
 
@@ -239,6 +272,42 @@ export interface QuoteInternal {
   pets: number;
   board: SnapshotBoard | null;
   snapshotExtension: SnapshotF2Extension;
+  /** Provider room: live offer + prebook used by the checkout. */
+  provider?: ProviderQuoteInternal;
+}
+
+/** Public provider block of a quote (provider rooms only). */
+export interface ProviderQuoteBlock {
+  board_name: string | null;
+  refundable: boolean;
+  /**
+   * Sorted by `until` ASC (sell terms): the first entry's `until` is the
+   * free-cancellation deadline when its amount is 0; entries with
+   * amount_cents > 0 are the penalty due from that instant.
+   */
+  cancellation: ProviderLiveCancellation[];
+  /** The v4p price fell under net + min margin and was repriced. */
+  repriced: boolean;
+  /** Repriced and not accepted yet: resend with accepted_price_cents. */
+  requires_reconfirmation: boolean;
+  /** Whole quote total before repricing (cents). */
+  previous_total_cents: number;
+  /** Whole quote total to accept/charge (cents). */
+  total_cents: number;
+}
+
+export interface ProviderQuoteInternal {
+  property: ProviderPropertyEntity;
+  prebook: PrebookResult;
+  offer: ProviderRateOffer;
+  offerId: string;
+  netCents: number;
+  markupRate: number;
+  /** accommodation + board charged (cents): min-margin audit + book guard. */
+  v4pRoomPriceCents: number;
+  providerRoomId: string | null;
+  adults: number;
+  childrenAges: number[];
 }
 
 export interface QuoteReservationResult {
@@ -280,6 +349,10 @@ export interface QuoteReservationResult {
   /** Cribs the site offers (null = none) and how many are booked. */
   crib_offer?: CribOffer | null;
   cribs?: number;
+  /** Calendar mode of the room: 'live' = provider room (checked live). */
+  availability_mode?: "calendar" | "live";
+  /** Provider rooms only. */
+  provider?: ProviderQuoteBlock | null;
   internal?: QuoteInternal;
 }
 
@@ -527,6 +600,22 @@ const SETUP_REACTIVATION_REASONS = new Set([
   "checkout_session_expired",
 ]);
 
+/** Provider room without a live offer for the stay (web: "sin disponibilidad"). */
+export function providerUnavailableDatesException(): ConflictException {
+  return new ConflictException({
+    code: "provider_unavailable_dates",
+    message: "No hay disponibilidad para las fechas seleccionadas.",
+  });
+}
+
+/** Provider not answering / misconfigured (retry later). */
+export function providerUnavailableException(): ServiceUnavailableException {
+  return new ServiceUnavailableException({
+    code: "provider_unavailable",
+    message: "No hemos podido confirmar la disponibilidad. Inténtalo de nuevo.",
+  });
+}
+
 /** Max span accepted by the public calendar endpoint. */
 const PUBLIC_CALENDAR_MAX_DAYS = 400;
 
@@ -560,6 +649,14 @@ export class ReservationService {
     // Punto 9 (optional so unit fixtures built without it keep working).
     @Optional()
     private readonly hostPayoutBlock?: HostPayoutBlockService,
+    // iCal pre-checkout sync (optional: unit fixtures built without it).
+    @Optional()
+    private readonly icalSync?: IcalCronsService,
+    // Provider rooms (Nuitee): live availability + prebook.
+    @Optional()
+    private readonly providerRoomRates?: ProviderRoomRatesService,
+    @Optional()
+    private readonly emailService?: ReservationEmailService,
   ) {}
 
   async quoteReservation(
@@ -603,6 +700,12 @@ export class ReservationService {
       return this.buildInvalidQuote(errors, nights);
     }
 
+    // iCal: external calendars of a v4p room synced >10 min ago are synced
+    // now (max 5 s, never throws) so the blocks below are fresh.
+    if (!room.provider_room_id) {
+      await this.icalSync?.syncRoomIfStale(dto.site_id, dto.room_id);
+    }
+
     if (!room.is_active) {
       errors.push("La habitación seleccionada no está disponible.");
     }
@@ -621,6 +724,14 @@ export class ReservationService {
       errors.push("La habitación no tiene un precio válido configurado.");
     }
 
+    // Provider rooms: no availability rows, blocks, overlaps nor host
+    // Stripe Connect (V4P is merchant of record); checked live below.
+    const providerSite =
+      isProviderMode((site as Site & { profile_mode?: unknown }).profile_mode) ||
+      Boolean(room.provider_room_id);
+    let minNights: number | null = null;
+    let maxNights: number | null = null;
+    if (!providerSite) {
     const nightDates = getNightDatesUtc(dto.checkin, dto.checkout);
     const lastNight = nightDates.at(-1);
     const availabilityRows =
@@ -652,8 +763,8 @@ export class ReservationService {
     }
 
     const checkinRow = availabilityByDate.get(dto.checkin);
-    const minNights = checkinRow?.min_nights ?? null;
-    const maxNights = checkinRow?.max_nights ?? null;
+    minNights = checkinRow?.min_nights ?? null;
+    maxNights = checkinRow?.max_nights ?? null;
 
     if (minNights !== null && nights < minNights) {
       errors.push(`La estancia mínima es de ${minNights} noches.`);
@@ -716,6 +827,8 @@ export class ReservationService {
       }
     } else {
       errors.push("El anfitrión no está configurado para recibir reservas.");
+    }
+
     }
 
     const rate = Math.max(nightlyRate, 0);
@@ -833,7 +946,190 @@ export class ReservationService {
         schedule: dogContext.schedule,
       };
     }
+    quote.availability_mode = providerSite ? "live" : "calendar";
+    if (providerSite) {
+      await this.applyProviderPricing(quote, dto, room, nights);
+    }
     return quote;
+  }
+
+  /**
+   * Provider room (plan provider-rooms-unified-booking): live offer for
+   * the room (same board, else cheapest refundable, else cheapest),
+   * prebook, and the min-margin guard on accommodation + board. Below
+   * net x (1 + provider_min_margin_rate) the accommodation line becomes
+   * computeSellPrice(net) and the traveler must accept the new total.
+   * No offer -> 409 provider_unavailable_dates; provider down -> 503.
+   */
+  private async applyProviderPricing(
+    quote: QuoteReservationResult,
+    dto: QuoteReservationDto,
+    room: Awaited<ReturnType<RoomsService["findOneForSite"]>>,
+    nights: number,
+  ): Promise<void> {
+    quote.cancellation = null;
+    const rates = this.providerRoomRates;
+    const property = rates ? await rates.findProperty(dto.site_id) : null;
+    if (!rates || !property || !rates.isBookable(property)) {
+      quote.errors.push("Este alojamiento no admite reservas ahora mismo.");
+      quote.valid = false;
+      return;
+    }
+    if (!quote.valid || !quote.internal) {
+      return;
+    }
+    const childrenAges = resolveChildrenAges(
+      dto.children_ages?.length ?? 0,
+      dto.children_ages,
+    );
+    const adults = Math.max(1, dto.guests - childrenAges.length);
+    const found = await rates.findRoomOffer(property, room, {
+      checkin: dto.checkin.slice(0, 10),
+      checkout: dto.checkout.slice(0, 10),
+      adults,
+      childrenAges,
+      boardCode: providerBoardCodeFor(quote.board_option?.code ?? null),
+    });
+    if (!found.available || !found.live) {
+      if (found.reason === PROVIDER_LIVE_REASON.PROVIDER_ERROR) {
+        throw providerUnavailableException();
+      }
+      throw providerUnavailableDatesException();
+    }
+    const offer = found.live.offer;
+    let prebook: PrebookResult;
+    try {
+      prebook = await rates.prebook(property.provider, offer.offerId);
+    } catch (error) {
+      if (
+        error instanceof ProviderUnavailableError ||
+        error instanceof ProviderOfferExpiredError
+      ) {
+        throw providerUnavailableDatesException();
+      }
+      if (error instanceof ProviderError) {
+        this.logger.warn(
+          `Provider prebook failed for room ${room.id} (${error.name} ${error.code}): ${error.message}`,
+        );
+        throw providerUnavailableException();
+      }
+      throw error;
+    }
+    const netCents = prebook.offer.netCents ?? found.live.netCents;
+    if (netCents === null || netCents <= 0) {
+      throw providerUnavailableException();
+    }
+    const [markupRate, minMarginRate] = await Promise.all([
+      rates.markupRate(),
+      rates.minMarginRate(),
+    ]);
+    const internal = quote.internal;
+    const sumOf = (type: string) =>
+      internal.lines
+        .filter(line => line.type === type)
+        .reduce((sum, line) => sum + line.amount_cents, 0);
+    const accommodationCents = sumOf("accommodation");
+    const boardCents = sumOf("board");
+    const decision = decideProviderRoomPrice({
+      accommodationCents,
+      boardCents,
+      netCents,
+      minMarginRate,
+      markupRate,
+    });
+    const previousTotal = internal.totals.total_cents;
+    const providerMeta = {
+      provider: property.provider,
+      provider_room_id: room.provider_room_id ?? null,
+      net_cents: netCents,
+      floor_cents: decision.floorCents,
+      v4p_accommodation_cents: decision.v4pAccommodationCents,
+      repriced: decision.repriced,
+    };
+    // One accommodation line carries the provider audit; when repriced it
+    // becomes computeSellPrice(net) (any other accommodation line dropped).
+    const firstAccommodation = internal.lines.findIndex(
+      line => line.type === "accommodation",
+    );
+    internal.lines = internal.lines.flatMap((line, index) => {
+      if (line.type !== "accommodation") {
+        return [line];
+      }
+      if (index !== firstAccommodation) {
+        return decision.repriced ? [] : [line];
+      }
+      if (!decision.repriced) {
+        return [{ ...line, metadata: { ...(line.metadata ?? {}), ...providerMeta } }];
+      }
+      return [
+        {
+          ...line,
+          quantity: nights,
+          amount_cents: decision.accommodationCents,
+          unit_amount_cents: Math.round(decision.accommodationCents / nights),
+          metadata: {
+            ...(line.metadata ?? {}),
+            ...providerMeta,
+            markup_rate: markupRate,
+            markup_cents: decision.accommodationCents - netCents,
+          },
+        },
+      ];
+    });
+    internal.totals = summarizePriceLines(internal.lines);
+    const totalCents = internal.totals.total_cents;
+    const totalDecimal = centsToDecimal(totalCents);
+    quote.price_lines = internal.lines.map(line => toPublicLine(line));
+    quote.totals = {
+      total_cents: totalCents,
+      mandatory_cents: totalCents - internal.totals.optional_cents,
+      optional_cents: internal.totals.optional_cents,
+      penalizable_cents: internal.totals.penalizable_cents,
+    };
+    quote.base_subtotal = centsToDecimal(
+      decision.repriced ? decision.accommodationCents : accommodationCents,
+    );
+    quote.subtotal = totalDecimal;
+    quote.total = totalDecimal;
+
+    const accepted = dto.accepted_price_cents;
+    const policies = prebook.offer.cancellationPolicies.length
+      ? prebook.offer.cancellationPolicies
+      : offer.cancellationPolicies;
+    quote.provider = {
+      board_name: prebook.offer.boardName ?? offer.boardName,
+      refundable: prebook.offer.refundableTag
+        ? prebook.offer.refundable
+        : offer.refundable,
+      cancellation: toLiveCancellation(policies, markupRate),
+      repriced: decision.repriced,
+      requires_reconfirmation: needsProviderReconfirmation(
+        decision.repriced,
+        totalCents,
+        accepted,
+      ),
+      previous_total_cents: previousTotal,
+      total_cents: totalCents,
+    };
+    internal.provider = {
+      property,
+      prebook,
+      offer: {
+        ...prebook.offer,
+        cancellationPolicies: policies,
+        providerRoomId: room.provider_room_id ?? null,
+        matchType: offer.matchType,
+      },
+      offerId: prebook.offerId ?? offer.offerId,
+      netCents,
+      markupRate,
+      v4pRoomPriceCents:
+        (decision.repriced ? decision.accommodationCents : accommodationCents) +
+        boardCents,
+      providerRoomId: room.provider_room_id ?? null,
+      adults,
+      childrenAges,
+    };
   }
 
   async checkout(dto: CheckoutReservationDto) {
@@ -851,6 +1147,10 @@ export class ReservationService {
     }
 
     const travelerUserId = this.resolveTravelerUserId(dto.traveler_token);
+
+    if (quote.internal.provider) {
+      return this.checkoutProvider(dto, quote, travelerUserId);
+    }
 
     // Frozen terms + room data + saved-dog links are read before the insert.
     // Site policy + charge plan for this stay, computed at booking time.
@@ -893,6 +1193,271 @@ export class ReservationService {
       checkout_url: stripeResult.url,
       expires_at: stripeResult.expires_at,
     };
+  }
+
+  /**
+   * Provider room checkout: pending `nuitee` reservation on OUR room with
+   * the v4p price lines (extras/dogs/services charged online too),
+   * provider_offers row (prebook) and a manual-capture Stripe Checkout
+   * (metadata.source = nuitee, no Connect). The book happens after the
+   * authorization (ProviderBookingService); no nights are held.
+   */
+  private async checkoutProvider(
+    dto: CheckoutReservationDto,
+    quote: QuoteReservationResult,
+    travelerUserId: number,
+  ) {
+    const internal = quote.internal as QuoteInternal;
+    const provider = internal.provider as ProviderQuoteInternal;
+    if (quote.provider?.requires_reconfirmation) {
+      throw new ConflictException({
+        code: "provider_price_changed",
+        message:
+          "El precio ha cambiado. Revisa el nuevo total y confírmalo para continuar.",
+        provider: quote.provider,
+      });
+    }
+    const [terms, room, snapshotExtension, site] = await Promise.all([
+      this.economics.resolveFrozenTerms({
+        siteId: dto.site_id,
+        checkin: dto.checkin,
+      }),
+      this.loadSnapshotRoom(dto.room_id),
+      this.linkSavedDogsToSnapshot(dto, internal, travelerUserId),
+      this.getSiteById(dto.site_id).catch(() => null),
+    ]);
+    const lines = internal.lines;
+    const totals = summarizePriceLines(lines);
+    const totalDecimal = centsToDecimal(totals.total_cents);
+    const markupCents = Math.max(0, totals.total_cents - provider.netCents);
+    const now = new Date();
+    const expirationDate = new Date(
+      now.getTime() +
+        resolvePendingTtlMs(envs.PENDING_RESERVATION_EXPIRATION_TIME),
+    );
+    const [firstName, ...rest] = dto.guest_name.trim().split(/\s+/);
+    const dogs = (snapshotExtension.dogs ?? []).map(dog => ({
+      name: dog.name ?? null,
+      weight_kg: dog.weight_kg,
+      is_ppp: dog.is_ppp,
+    }));
+    const record: ProviderBookingRecord = {
+      version: 1,
+      holder: {
+        firstName: firstName ?? dto.guest_name.trim(),
+        lastName: rest.join(" ") || (firstName ?? ""),
+        email: dto.guest_email.trim(),
+        phone: dto.guest_phone?.trim() || null,
+      },
+      adults: provider.adults,
+      children_ages: provider.childrenAges,
+      dogs,
+      remarks: buildDogRemarks(dogs, internal.pets),
+      authorized_at: null,
+      booking_started_at: null,
+      hotel_confirmation_code: null,
+      booking: null,
+      failure: null,
+    };
+    const timezone =
+      (provider.property.content_snapshot as { timezone?: unknown } | null)
+        ?.timezone;
+    const actor = actors.traveler(travelerUserId > 0 ? travelerUserId : null);
+    const reservation = await this.reservationRepository.manager.transaction(
+      async manager => {
+        const repository = manager.getRepository(ReservationEntity);
+        const created = repository.create({
+          site_id: dto.site_id,
+          room_id: dto.room_id,
+          board_option_id: quote.board_option?.id,
+          board_snapshot:
+            quote.board_option === null
+              ? undefined
+              : {
+                  code: quote.board_option.code,
+                  name: quote.board_option.name,
+                  description: quote.board_option.description,
+                  is_included: quote.board_option.is_included,
+                  price: quote.board_option.price,
+                  board_amount: quote.board_amount,
+                },
+          extras_snapshot: {
+            services: snapshotExtension.services,
+            extras: snapshotExtension.extras,
+          },
+          source: "nuitee",
+          user_id: travelerUserId,
+          checkin: dto.checkin,
+          checkout: dto.checkout,
+          guests: dto.guests,
+          pets: internal.pets,
+          subtotal: totalDecimal,
+          commission: 0,
+          total: totalDecimal,
+          guest_name: dto.guest_name,
+          guest_email: dto.guest_email,
+          guest_phone: dto.guest_phone,
+          guest_notes: dto.guest_notes,
+          arrival_time: dto.arrival_time ?? null,
+          cribs: snapshotExtension.cribs?.quantity ?? 0,
+          checkout_until: snapshotExtension.schedule?.checkout_until ?? null,
+          status: "pending",
+          payment_status: "pending",
+          charge_mode: "immediate",
+          expiration_date: expirationDate,
+          commission_rate: provider.markupRate,
+          commission_cents: markupCents,
+          total_cents: totals.total_cents,
+          currency: terms.currency,
+          timezone:
+            typeof timezone === "string" && timezone !== ""
+              ? timezone
+              : terms.timezone,
+          provider_status: "prebooked",
+          provider_booking_json: record,
+        });
+        await repository.save(created);
+        created.client_reference = clientReferenceFor(created.id);
+        await repository.save(created);
+        await this.economics.recordNewReservation(manager, created, {
+          terms: {
+            ...terms,
+            commissionRate: provider.markupRate,
+            cancellationPolicy: null,
+            chargePlan: null,
+          },
+          lines,
+          room,
+          board: internal.board,
+          actor,
+          reason: SNAPSHOT_REASON.CHECKOUT,
+          nights: quote.nights,
+          snapshotExtension,
+          paymentIdempotencyKey: paymentKeys.checkout(created.id),
+        });
+        if (created.snapshot_version) {
+          await repository.update(created.id, {
+            snapshot_version: created.snapshot_version,
+          });
+        }
+        const offers = manager.getRepository(ProviderOfferEntity);
+        await offers.save(
+          offers.create({
+            reservation_id: created.id,
+            provider: provider.property.provider,
+            provider_hotel_id: provider.property.provider_hotel_id,
+            offer_id: provider.offerId,
+            prebook_id: provider.prebook.prebookId,
+            prebook_at: now,
+            expires_at: new Date(
+              now.getTime() + envs.PROVIDER_PREBOOK_TTL_MINUTES * 60_000,
+            ),
+            net_cents: provider.netCents,
+            sell_cents: totals.total_cents,
+            markup_cents: markupCents,
+            markup_rate: provider.markupRate,
+            currency: terms.currency.toUpperCase(),
+            room_name: provider.offer.roomName,
+            provider_room_id: provider.providerRoomId,
+            v4p_room_price_cents: provider.v4pRoomPriceCents,
+            board_code: provider.offer.boardCode,
+            board_name: provider.offer.boardName,
+            refundable: provider.offer.refundable,
+            cancellation_json: provider.offer.cancellationPolicies,
+            taxes_not_included_json: provider.offer.taxesNotIncluded,
+            raw_prebook_json: (provider.prebook.raw ?? null) as object | null,
+          }),
+        );
+        if (quote.provider?.repriced) {
+          await this.reservationEventService.logEventInTransaction(
+            manager,
+            created.id,
+            "provider_price_repriced",
+            {
+              previous_total_cents: quote.provider.previous_total_cents,
+              total_cents: quote.provider.total_cents,
+              net_cents: provider.netCents,
+            },
+          );
+        }
+        return created;
+      },
+    );
+
+    if (quote.provider?.repriced && site) {
+      await this.notifyProviderRepriced(reservation, site, quote.provider);
+    }
+
+    const expiry = resolveCheckoutExpiry(expirationDate);
+    let session: Awaited<
+      ReturnType<StripeService["createManualCaptureCheckoutSession"]>
+    >;
+    try {
+      session = await this.stripeService.createManualCaptureCheckoutSession({
+        reservationId: reservation.id,
+        siteId: reservation.site_id,
+        amountCents: totals.total_cents,
+        currency: terms.currency,
+        email: dto.guest_email,
+        description: [site?.name ?? "Alojamiento", quote.board_option?.name]
+          .filter(Boolean)
+          .join(" · "),
+        expiresAtUnix: expiry.expiresAtUnix,
+        replacedSessionId: null,
+        metadata: {
+          client_reference:
+            reservation.client_reference ?? clientReferenceFor(reservation.id),
+        },
+      });
+    } catch (error) {
+      await this.expirePendingReservation(
+        reservation.id,
+        "checkout_session_failed",
+      );
+      throw error;
+    }
+    await this.reservationRepository.manager.transaction(async manager => {
+      await manager.getRepository(ReservationEntity).update(reservation.id, {
+        stripe_checkout_session_id: session.sessionId,
+        expiration_date: expiry.expirationDate,
+      });
+      await this.economics.attachCheckoutSession(
+        manager,
+        reservation.id,
+        session.sessionId,
+        actors.system("provider_checkout"),
+      );
+    });
+    return {
+      reservation_id: reservation.id,
+      checkout_url: session.url,
+      expires_at: session.expiresAt,
+      provider: quote.provider ?? null,
+    };
+  }
+
+  /** Repriced provider room: admin alert + host FYI (never throws). */
+  private async notifyProviderRepriced(
+    reservation: ReservationEntity,
+    site: Site,
+    block: ProviderQuoteBlock,
+  ): Promise<void> {
+    const lines = [
+      `Reserva #${reservation.id} (${String(reservation.checkin).slice(0, 10)} → ${String(reservation.checkout).slice(0, 10)})`,
+      `Total previsto ${centsToDecimal(block.previous_total_cents)} €, cobrado ${centsToDecimal(block.total_cents)} €.`,
+    ];
+    try {
+      await this.emailService?.sendProviderReservationAdminAlert(
+        reservation,
+        site,
+        `Precio de habitación recalculado (por debajo del neto del proveedor + margen mínimo). ${lines.join(" ")}`,
+      );
+      await this.emailService?.sendProviderRepricedHostNotice(site, lines);
+    } catch (error) {
+      this.logger.warn(
+        `Repriced notice failed for reservation ${reservation.id}: ${String(error)}`,
+      );
+    }
   }
 
   /**
@@ -1082,6 +1647,16 @@ export class ReservationService {
     if (!room.is_active) {
       throw new NotFoundException(`room with id ${roomId} not found`);
     }
+    if (room.provider_room_id) {
+      // Provider room: no v4p calendar, every day is checked live.
+      return {
+        room_id: roomId,
+        availability_mode: "live",
+        availability: [],
+        blocks: [],
+        reservations: [],
+      };
+    }
 
     const [availability, blocks] = await Promise.all([
       this.availabilityService.findByRoomAndIsoRange(roomId, fromIso, toIso),
@@ -1098,6 +1673,7 @@ export class ReservationService {
         "r.status",
         "r.payment_status",
         "r.expiration_date",
+        "r.source",
       ])
       .where("r.room_id = :roomId", { roomId })
       .andWhere("r.checkin <= :toIso", { toIso })
@@ -1109,6 +1685,7 @@ export class ReservationService {
 
     return {
       room_id: roomId,
+      availability_mode: "calendar",
       availability: availability.map(row => ({
         date: this.formatIsoDate(row.date),
         is_available: Boolean(row.is_available),
@@ -1121,7 +1698,11 @@ export class ReservationService {
         type: block.type,
       })),
       reservations: reservations
-        .filter(row => isReservationBlockingInventory(row, now))
+        .filter(
+          row =>
+            !isProviderReservation(row) &&
+            isReservationBlockingInventory(row, now),
+        )
         .map(row => ({
           checkin: String(row.checkin).slice(0, 10),
           checkout: String(row.checkout).slice(0, 10),
@@ -1749,8 +2330,12 @@ export class ReservationService {
         refund_deadline: policy.refund_deadline,
         finalize_available_from: policy.finalize_available_from,
         cannot_host_pending: cannotHostPending.has(row.id),
+        // Provider (nuitee) reservations: no host-cannot-host flow (approval
+        // would need a provider cancellation that is not implemented).
         can_report_cannot_host:
-          !cannotHostPending.has(row.id) && canReportHostCannotHost(row, now),
+          !isProviderReservation(row) &&
+          !cannotHostPending.has(row.id) &&
+          canReportHostCannotHost(row, now),
       };
     });
   }
@@ -1809,7 +2394,12 @@ export class ReservationService {
       query.andWhere("r.id != :excludeReservationId", { excludeReservationId });
     }
     const rows = await query.getMany();
-    return rows.filter(row => isReservationBlockingInventory(row, now));
+    // Provider reservations (source nuitee, now on a real room id) never
+    // hold v4p inventory: availability is the provider's, checked live.
+    return rows.filter(
+      row =>
+        !isProviderReservation(row) && isReservationBlockingInventory(row, now),
+    );
   }
 
   async saveStripeCheckoutSessionId(id: number, checkoutSessionId: string) {
@@ -2824,7 +3414,9 @@ export class ReservationService {
    * checkout.session.completed; if a payment still lands after expiry,
    * activateFromPayment reactivates or refunds it.
    */
-  @Cron(CronExpression.EVERY_10_SECONDS)
+  // Was every 10s (8,640 queries/day against shared Hostinger DB). A hold
+  // expiring up to 1 min late is harmless: the grace period already covers it.
+  @Cron(CronExpression.EVERY_MINUTE)
   async processPendingReservations() {
     const due = {
       status: "pending" as const,

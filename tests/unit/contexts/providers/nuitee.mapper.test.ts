@@ -5,6 +5,7 @@ import {
   mapBookingListResponse,
   mapBookingResponse,
   mapCancelResponse,
+  mapFacilitiesResponse,
   mapHotelResponse,
   mapHotelSearchResponse,
   mapPrebookResponse,
@@ -370,7 +371,41 @@ describe("nuitee.mapper · hotel content", () => {
         starRating: 3,
         petsAllowed: null,
         mainPhotoUrl: "https://img/a.jpg",
+        facilityIds: null,
       },
     ]);
+  });
+
+  it("hotel search list maps facilityIds (integers only)", () => {
+    const result = mapHotelSearchResponse({
+      data: [
+        { id: "h1", name: "A", facilityIds: [4, "7", 2.5, "x", null] },
+        { id: "h2", name: "B", facilityIds: [] },
+        { id: "h3", name: "C", facilityIds: "4,7" },
+      ],
+    });
+    expect(result.hotels.map(hotel => hotel.facilityIds)).toEqual([
+      [4, 7],
+      [],
+      null,
+    ]);
+  });
+
+  it("facility catalogue: tolerant field names, dedup, skips invalid rows", () => {
+    expect(
+      mapFacilitiesResponse({
+        data: [
+          { facility_id: 4, facility: "Pets allowed" },
+          { id: "9", name: " Parking " },
+          { facility_id: 4, facility: "duplicate" },
+          { facility_id: "x", facility: "bad id" },
+          { facility_id: 12 },
+        ],
+      }),
+    ).toEqual([
+      { id: 4, name: "Pets allowed" },
+      { id: 9, name: "Parking" },
+    ]);
+    expect(mapFacilitiesResponse(null)).toEqual([]);
   });
 });

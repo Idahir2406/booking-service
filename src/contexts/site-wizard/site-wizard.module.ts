@@ -11,9 +11,11 @@ import { DogSizeEntity } from "@/contexts/dog-sizes/entities/dog-size.entity";
 import { DogSupplyEntity } from "@/contexts/dog-supplies/entities/dog-supply.entity";
 import { SiteDogSupplyEntity } from "@/contexts/dog-supplies/entities/site-dog-supply.entity";
 import { GeographyModule } from "@/contexts/geography/geography.module";
+import { MailModule } from "@/contexts/mail/mail.module";
 import { PaymentsModule } from "@/contexts/payments/payments.module";
 import { UnitPetPolicyEntity } from "@/contexts/pet-policies/entities/unit-pet-policy.entity";
 import { UnitPetPolicyZoneEntity } from "@/contexts/pet-policies/entities/unit-pet-policy-zone.entity";
+import { ProviderPropertyEntity } from "@/contexts/providers/entities/provider-property.entity";
 import { ReservationEntity } from "@/contexts/reservations/entities/reservation.entity";
 import { ReservationGuestFeedbackEntity } from "@/contexts/reservations/entities/reservation-guest-feedback.entity";
 import { RoomEntity } from "@/contexts/rooms/entities/room.entity";
@@ -25,9 +27,12 @@ import { StripeModule } from "@/contexts/stripe/stripe.module";
 
 import { SiteWizardController } from "./api/site-wizard.controller";
 import { SiteSettingsEntity } from "./entities/site-settings.entity";
+import { ProviderManagedGuard } from "./guards/provider-managed.guard";
+import { ProviderManagedSiteService } from "./services/provider-managed-site.service";
 import { SiteBookingSettingsWizardService } from "./services/site-booking-settings-wizard.service";
 import { SiteContentWizardService } from "./services/site-content-wizard.service";
 import { SiteDogPolicyWizardService } from "./services/site-dog-policy-wizard.service";
+import { SiteReviewNotifierService } from "./services/site-review-notifier.service";
 import { SiteReviewWizardService } from "./services/site-review-wizard.service";
 import { SiteServicesWizardService } from "./services/site-services-wizard.service";
 import { SiteUnitsWizardService } from "./services/site-units-wizard.service";
@@ -51,9 +56,11 @@ import { SiteWizardService } from "./services/site-wizard.service";
       AvailabilityEntity,
       ReservationEntity,
       ReservationGuestFeedbackEntity,
+      ProviderPropertyEntity,
     ]),
     LegacyDbModule,
     GeographyModule,
+    MailModule,
     PaymentsModule,
     RoomsModule,
     SiteHistoryModule,
@@ -68,6 +75,9 @@ import { SiteWizardService } from "./services/site-wizard.service";
     SiteContentWizardService,
     SiteBookingSettingsWizardService,
     SiteReviewWizardService,
+    SiteReviewNotifierService,
+    ProviderManagedSiteService,
+    ProviderManagedGuard,
   ],
   exports: [SiteWizardService],
 })

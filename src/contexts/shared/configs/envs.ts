@@ -96,6 +96,14 @@ const envSchema = z.object({
   // Local HTTP timeouts (ms): live rate search vs every other call.
   NUITEE_RATES_TIMEOUT_MS: z.coerce.number().int().min(1000).default(8000),
   NUITEE_REQUEST_TIMEOUT_MS: z.coerce.number().int().min(1000).default(30_000),
+  // LiteAPI facility id(s) meaning "pets allowed" (comma-separated ints) for
+  // the admin "pets only" hotel search. Unset: resolved at runtime from
+  // GET /data/facilities by name and cached.
+  NUITEE_PETS_FACILITY_IDS: z
+    .string()
+    .regex(/^\s*\d+\s*(,\s*\d+\s*)*$/)
+    .optional()
+    .or(z.literal("")),
   // --- Provider reservations (quote -> manual-capture checkout -> book).
   // Best-effort prebook validity; an older prebook is redone before booking.
   PROVIDER_PREBOOK_TTL_MINUTES: z.coerce.number().int().min(1).default(20),
@@ -114,6 +122,29 @@ const envSchema = z.object({
     .string()
     .default("true")
     .transform(v => v === "true" || v === "1"),
+  // --- Reviews (reseñas): daily invitation + reminder emails (10:00).
+  // "false" disables the cron (e.g. a second instance).
+  REVIEW_CRONS_ENABLED: z
+    .string()
+    .default("true")
+    .transform(v => v === "true" || v === "1"),
+  // --- iCal availability sync (host calendars of Airbnb, Booking, VRBO...).
+  // "false" disables the 15-min import cron (e.g. a second instance).
+  ICAL_SYNC_ENABLED: z
+    .string()
+    .default("true")
+    .transform(v => v === "true" || v === "1"),
+  // Whole download (redirects included) must finish within this time (ms).
+  ICAL_FETCH_TIMEOUT_MS: z.coerce.number().int().min(1000).default(10_000),
+  // Max size of a downloaded calendar (bytes); bigger feeds are rejected.
+  ICAL_MAX_BYTES: z.coerce
+    .number()
+    .int()
+    .min(1024)
+    .default(2 * 1024 * 1024),
+  // Public base of this API for the export URL shown to hosts
+  // (e.g. https://booking.viajes4patas.com). Unset: only export_path.
+  ICAL_EXPORT_BASE_URL: z.url().optional(),
 });
 
 export const envs = envSchema.parse(process.env);

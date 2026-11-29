@@ -60,6 +60,17 @@ export class ProviderPropertyEntity {
   @Column({ type: "json", nullable: true })
   content_snapshot?: object | null;
 
+  /**
+   * Dog policy the hotel wrote in the wizard (provider-claims
+   * HotelPetsDraft). Copied into pets_snapshot only when V4P approves.
+   */
+  @Column({ type: "json", nullable: true })
+  pets_draft?: object | null;
+
+  /** Post-publish dog policy change waiting for V4P review. */
+  @Column({ type: "boolean", default: false })
+  pets_changes_pending!: boolean;
+
   @Column({ type: "datetime", nullable: true })
   last_synced_at?: Date | null;
 

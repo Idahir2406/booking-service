@@ -29,8 +29,16 @@ export const LEGACY_TABLE = {
   UBICACION_Y_ENTORNO: "ubicación_y_entorno",
   COMIDA_Y_BEBIDA: "comida_y_bebida",
   SOSTENIBILIDAD: "sostenibilidad",
+  /** Host + traveler accounts (login email, bcrypt password, role). */
+  USER_PROFILES: "user_profiles",
   /** Single-row V4P commission (human %), editable from admino. */
   PLATFORM_COMMISSION: "platform_commission",
+  /** Traveler favorites (site_id has an FK to v4p_jsites1). */
+  FAVORITES: "favorites",
+  /** Public URLs (menuitem 'site' + subkey = sites1.id), inc/global_links.php. */
+  LINKS: "links",
+  /** Pending translation jobs (table_name + identifier). */
+  TRANSLATION_EVENTS: "translation_events",
 } as const;
 
 /** Value of v4p_jtables.dbtable for fields that live in v4p_jsites1. */

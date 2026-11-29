@@ -26,6 +26,12 @@ export const PROVIDER_ADMIN_ERROR = {
   INVALID_SEARCH: "invalid_search",
   NOT_IN_PROVIDER_MODE: "not_in_provider_mode",
   INVALID_STATUS_TRANSITION: "invalid_status_transition",
+  /** Delete: the site has reservations (money history is never deleted). */
+  HAS_RESERVATIONS: "has_reservations",
+  /** Delete (case A): a hotel user owns the profile (needs confirm_claimed). */
+  SITE_CLAIMED: "site_claimed",
+  /** Delete: body.confirm must be true. */
+  CONFIRMATION_REQUIRED: "confirmation_required",
 } as const;
 
 export type ProviderAdminError =

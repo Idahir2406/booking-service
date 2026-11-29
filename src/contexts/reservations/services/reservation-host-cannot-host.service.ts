@@ -28,6 +28,7 @@ import {
   adminActorAuditId,
   type IncidentAdminActor,
 } from "../utils/incident-admin.util";
+import { isProviderReservation } from "../utils/provider-reservation.util";
 import { remainingPaidCents } from "../utils/refund-policy.util";
 import {
   INCIDENT_STATUS,
@@ -102,6 +103,14 @@ export class ReservationHostCannotHostService {
         const reservation = await this.lockReservation(manager, reservationId);
         if (!siteId || siteId !== reservation.site_id) {
           throw new ForbiddenException("Site access denied");
+        }
+        // Provider (Nuitee) reservations: approving would cancel + refund in
+        // v4p without cancelling the booking at the provider (not
+        // implemented), so the host cannot open this flow for them.
+        if (isProviderReservation(reservation)) {
+          throw new BadRequestException(
+            "host_cannot_host_provider_reservation",
+          );
         }
         if (await this.findOpen(manager, reservation.id)) {
           throw new ConflictException("host_cannot_host_already_reported");

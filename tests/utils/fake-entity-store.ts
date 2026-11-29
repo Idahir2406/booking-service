@@ -42,6 +42,18 @@ function matchValue(actual: unknown, expected: unknown): boolean {
         const right = new Date(value as Date | string | number).getTime();
         return expected.type === "lessThan" ? left < right : left <= right;
       }
+      case "between": {
+        // ISO dates / numbers: plain comparison (YYYY-MM-DD sorts as text).
+        if (actual === null || actual === undefined) {
+          return false;
+        }
+        const [from, to] = value as [unknown, unknown];
+        const left = actual instanceof Date ? actual.toISOString() : actual;
+        return (
+          (left as string | number) >= (from as string | number) &&
+          (left as string | number) <= (to as string | number)
+        );
+      }
       default: {
         throw new Error(
           `FakeEntityStore: unsupported operator ${expected.type}`,

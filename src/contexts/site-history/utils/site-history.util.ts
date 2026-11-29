@@ -70,6 +70,13 @@ const ACTION_LABELS: Readonly<Record<string, string>> = {
   [SITE_AUDIT_ACTION.BLOCK_UPDATED]: "Bloqueo de fechas modificado",
   [SITE_AUDIT_ACTION.BLOCK_DELETED]: "Bloqueo de fechas eliminado",
   [SITE_AUDIT_ACTION.STRIPE_ACCOUNT_LINKED]: "Cuenta de cobro vinculada",
+  [SITE_AUDIT_ACTION.ICAL_FEED_ADDED]: "Calendario externo (iCal) añadido",
+  [SITE_AUDIT_ACTION.ICAL_FEED_UPDATED]: "Calendario externo (iCal) modificado",
+  [SITE_AUDIT_ACTION.ICAL_FEED_DELETED]: "Calendario externo (iCal) eliminado",
+  [SITE_AUDIT_ACTION.ICAL_EXPORT_ROTATED]:
+    "Enlace de exportación iCal regenerado",
+  [SITE_AUDIT_ACTION.ICAL_SYNCED]:
+    "Fechas sincronizadas desde un calendario externo",
   [SITE_AUDIT_ACTION.LEGACY_PROFILE_UPDATED]: "Perfil modificado",
   [SITE_AUDIT_ACTION.ADMIN_UPDATED]: "Modificado por viajes4patas",
   [SITE_AUDIT_ACTION.ADMIN_DELETED]: "Eliminado por viajes4patas",

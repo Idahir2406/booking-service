@@ -19,10 +19,12 @@ import {
 } from "../../../reservations/utils/incident-admin.util";
 import { InternalApiKeyGuard } from "../../../shared/guards/internal-api-key.guard";
 import {
+  DeleteProviderSiteDto,
   ImagesImportedDto,
   ImportProviderHotelDto,
   LinkProviderHotelDto,
   ListProviderSitesQueryDto,
+  RoomImagesImportedDto,
   SearchProviderHotelsQueryDto,
   UnlinkProviderSiteDto,
   UpdateProviderPetsDto,
@@ -32,6 +34,7 @@ import {
   type AdminActorRef,
   ProviderAdminService,
 } from "../services/provider-admin.service";
+import { ProviderSiteDeletionService } from "../services/provider-site-deletion.service";
 
 const HOTEL_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -58,7 +61,10 @@ function actorFrom(headers: Record<string, unknown>): AdminActorRef | null {
 })
 @UseGuards(InternalApiKeyGuard)
 export class ProviderAdminController {
-  constructor(private readonly service: ProviderAdminService) {}
+  constructor(
+    private readonly service: ProviderAdminService,
+    private readonly deletion: ProviderSiteDeletionService,
+  ) {}
 
   @Get("hotels/search")
   search(@Query() query: SearchProviderHotelsQueryDto) {
@@ -130,6 +136,21 @@ export class ProviderAdminController {
     return this.service.unlink(siteId, dto, actorFrom(headers));
   }
 
+  /**
+   * "Eliminar": case A deletes the imported profile and everything created
+   * for it; case B unlinks and restores the previous profile_mode (the
+   * profile is kept). 409 has_reservations / site_claimed.
+   */
+  @Post("sites/:siteId/delete")
+  @HttpCode(200)
+  deleteSite(
+    @Param("siteId", ParseIntPipe) siteId: number,
+    @Body() dto: DeleteProviderSiteDto,
+    @Headers() headers: Record<string, unknown>,
+  ) {
+    return this.deletion.deleteSite(siteId, dto, actorFrom(headers));
+  }
+
   @Post("sites/:siteId/images-imported")
   @HttpCode(200)
   imagesImported(
@@ -137,5 +158,23 @@ export class ProviderAdminController {
     @Body() dto: ImagesImportedDto,
   ) {
     return this.service.markImagesImported(siteId, dto);
+  }
+
+  /** (Re)imports the provider rooms of a linked site (idempotent). */
+  @Post("sites/:siteId/rooms/import")
+  @HttpCode(200)
+  importRooms(@Param("siteId", ParseIntPipe) siteId: number) {
+    return this.service.importRooms(siteId);
+  }
+
+  /** Room photos downloaded by web (like site photos) -> image1..5. */
+  @Post("sites/:siteId/rooms/:roomId/images-imported")
+  @HttpCode(200)
+  roomImagesImported(
+    @Param("siteId", ParseIntPipe) siteId: number,
+    @Param("roomId", ParseIntPipe) roomId: number,
+    @Body() dto: RoomImagesImportedDto,
+  ) {
+    return this.service.markRoomImagesImported(siteId, roomId, dto);
   }
 }

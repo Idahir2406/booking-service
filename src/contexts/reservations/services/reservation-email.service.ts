@@ -317,6 +317,41 @@ export class ReservationEmailService {
   }
 
   /**
+   * Provider room repriced at checkout (v4p price under the provider net +
+   * minimum margin): plain FYI to the host of the profile. Never throws.
+   */
+  async sendProviderRepricedHostNotice(
+    site: Site,
+    lines: readonly string[],
+  ): Promise<boolean> {
+    const to = String(site.email ?? "").trim();
+    if (to === "" || lines.length === 0) {
+      return false;
+    }
+    try {
+      const items = lines
+        .map(line => `<li>${this.escapeHtml(line)}</li>`)
+        .join("");
+      const result = await this.mailQueueService.enqueue(
+        this.resolveRecipient({
+          to,
+          subject: `Precio recalculado en una reserva: ${String(site.name ?? "tu alojamiento")}`,
+          html: `<p>Una reserva de tu alojamiento se ha cobrado con un precio recalculado porque el precio de la habitación quedaba por debajo de la tarifa del proveedor más el margen mínimo.</p><ul>${items}</ul><p>Revisa el precio por noche en el paso Espacios del asistente.</p>`,
+          text: lines.join("\n"),
+          roleLabel: "anfitrión",
+        }),
+      );
+      return result.queued;
+    } catch (error) {
+      this.logger.error(
+        `Failed to send provider repriced notice for site ${site.id}`,
+        error instanceof Error ? error.stack : String(error),
+      );
+      return false;
+    }
+  }
+
+  /**
    * Fase 5: flexible reservation confirmed with a saved card and nothing
    * charged yet. The confirmation email says when the charge will happen.
    */

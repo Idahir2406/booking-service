@@ -12,6 +12,7 @@ export const PLATFORM_SETTING_KEY = {
   DEFERRED_CHARGE_ENABLED: "deferred_charge_enabled",
   DEFERRED_MIN_LEAD_HOURS: "deferred_min_lead_hours",
   PROVIDER_MARKUP_RATE: "provider_markup_rate",
+  PROVIDER_MIN_MARGIN_RATE: "provider_min_margin_rate",
 } as const;
 
 export type PlatformSettingKey =
@@ -38,6 +39,12 @@ export interface PlatformSettings {
    * sell = net + round_half_up(net x rate). Fraction (0.15 = 15 %).
    */
   provider_markup_rate: number;
+  /**
+   * Minimum margin over the provider NET rate for host-priced provider rooms:
+   * when the v4p accommodation price falls below net x (1 + rate) the quote
+   * is repriced with computeSellPrice(net) and the traveler reconfirms.
+   */
+  provider_min_margin_rate: number;
 }
 
 /** Code defaults: used when a row is missing or the DB is unreachable. */
@@ -51,6 +58,7 @@ export const PLATFORM_SETTING_DEFAULTS: Readonly<PlatformSettings> = {
   deferred_charge_enabled: false,
   deferred_min_lead_hours: 48,
   provider_markup_rate: 0.15,
+  provider_min_margin_rate: 0.05,
 };
 
 /**
@@ -125,6 +133,14 @@ export function parsePlatformSettings(
       case PLATFORM_SETTING_KEY.PROVIDER_MARKUP_RATE: {
         try {
           settings.provider_markup_rate = normalizeRate(raw);
+        } catch {
+          onInvalid?.(row.key, raw);
+        }
+        break;
+      }
+      case PLATFORM_SETTING_KEY.PROVIDER_MIN_MARGIN_RATE: {
+        try {
+          settings.provider_min_margin_rate = normalizeRate(raw);
         } catch {
           onInvalid?.(row.key, raw);
         }

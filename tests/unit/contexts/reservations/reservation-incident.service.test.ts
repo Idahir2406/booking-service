@@ -511,7 +511,7 @@ describe("ReservationIncidentService (F-PV7a)", () => {
   });
 
   describe("chat + emails on every message (2026-10-25)", () => {
-    it("creation sends the traveler copy only (the admin keeps incident_opened_admin)", async () => {
+    it("creation sends the traveler copy + host notice (the admin keeps incident_opened_admin)", async () => {
       const f = createFixture();
       const reservation = await f.addReservation();
       await f.create(reservation.id, "other");
@@ -520,7 +520,7 @@ describe("ReservationIncidentService (F-PV7a)", () => {
         author: "traveler",
         body: DESCRIPTION,
         event: "opened",
-        recipients: ["incident_message_traveler"],
+        recipients: ["incident_message_traveler", "incident_opened_host"],
       });
     });
 

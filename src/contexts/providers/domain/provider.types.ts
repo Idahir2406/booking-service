@@ -73,6 +73,36 @@ export interface ProviderPetPolicy {
   text: string | null;
 }
 
+export interface ProviderRoomBed {
+  quantity: number | null;
+  bedType: string | null;
+  bedSize: string | null;
+}
+
+export interface ProviderRoomPhoto {
+  url: string;
+  urlHd: string | null;
+  isMain: boolean;
+}
+
+/** Room type of the hotel content (Nuitee GET /data/hotel `rooms[]`). */
+export interface ProviderRoom {
+  /** Provider room id (Nuitee int, as string). */
+  id: string;
+  name: string | null;
+  /** Raw description (may contain HTML). */
+  description: string | null;
+  maxAdults: number | null;
+  maxChildren: number | null;
+  maxOccupancy: number | null;
+  bedTypes: ProviderRoomBed[];
+  sizeSquare: number | null;
+  sizeUnit: string | null;
+  amenities: string[];
+  /** Main photo first. */
+  photos: ProviderRoomPhoto[];
+}
+
 export interface ProviderHotel {
   id: string;
   name: string;
@@ -93,6 +123,8 @@ export interface ProviderHotel {
   checkoutTime: string | null;
   /** Valid IANA timezone or null. */
   timezone: string | null;
+  /** Room types of the hotel ([] when the provider omits them). */
+  rooms: ProviderRoom[];
 }
 
 export interface ProviderHotelSummary {
@@ -105,6 +137,8 @@ export interface ProviderHotelSummary {
   /** Nuitee `petsAllowed` when the list returns it (often absent -> null). */
   petsAllowed: boolean | null;
   mainPhotoUrl: string | null;
+  /** LiteAPI facility ids of the list row; null when the row omits them. */
+  facilityIds: number[] | null;
 }
 
 export interface ProviderHotelSearchQuery {
@@ -116,11 +150,23 @@ export interface ProviderHotelSearchQuery {
   radius?: number;
   limit?: number;
   offset?: number;
+  /** Provider facility ids to filter by (LiteAPI `facilityIds`). */
+  facilityIds?: number[];
+  /** true: hotels must have ALL facilityIds; false: any of them. */
+  strictFacilitiesFiltering?: boolean;
+  /** Hotel name filter (LiteAPI `hotelName`), applied within the city/coords. */
+  hotelName?: string;
 }
 
 export interface ProviderHotelSearchResult {
   hotels: ProviderHotelSummary[];
   total: number | null;
+}
+
+/** Entry of the provider facility catalogue (LiteAPI GET /data/facilities). */
+export interface ProviderFacility {
+  id: number;
+  name: string;
 }
 
 // --- Rates --------------------------------------------------------------------
@@ -143,6 +189,8 @@ export interface ProviderRateQuery {
   guestNationality?: string;
   /** Provider-side search timeout (seconds). */
   timeoutSeconds?: number;
+  /** Ask the provider to map each rate to its room (Nuitee roomMapping). */
+  roomMapping?: boolean;
 }
 
 export interface ProviderCancellationPolicy {
@@ -161,10 +209,27 @@ export interface ProviderTax {
   included: boolean;
 }
 
+/** How an offer was tied to a provider room. */
+export const PROVIDER_ROOM_MATCH = {
+  /** Provider room mapping (Nuitee `mappedRoomId`, roomMapping: true). */
+  ID: "id",
+  /** Fallback: normalized room name equality (admin should confirm). */
+  NAME: "name",
+} as const;
+
+export type ProviderRoomMatchType =
+  (typeof PROVIDER_ROOM_MATCH)[keyof typeof PROVIDER_ROOM_MATCH];
+
 export interface ProviderRateOffer {
   offerId: string;
   hotelId: string | null;
   roomName: string | null;
+  /** roomType-level name (Nuitee `roomTypes[].name`), when given. */
+  roomTypeName?: string | null;
+  /** Provider room id of the offer (null = unknown / unmatched). */
+  providerRoomId: string | null;
+  /** null = not matched to a provider room. */
+  matchType: ProviderRoomMatchType | null;
   boardCode: string | null;
   boardName: string | null;
   /** Net amount (margin 0) of the whole offer, every room. */

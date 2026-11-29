@@ -20,6 +20,7 @@ import {
   type ProviderBookingStatus,
   type ProviderCancellationPolicy,
   type ProviderCancelStatus,
+  type ProviderFacility,
   type ProviderHotel,
   type ProviderHotelRates,
   type ProviderHotelSearchResult,
@@ -27,6 +28,10 @@ import {
   type ProviderImage,
   type ProviderPetPolicy,
   type ProviderRateOffer,
+  type ProviderRoom,
+  type ProviderRoomBed,
+  PROVIDER_ROOM_MATCH,
+  type ProviderRoomPhoto,
   type ProviderTax,
 } from "../../domain/provider.types";
 
@@ -327,6 +332,32 @@ function sumRateTotals(rates: JsonRecord[]): {
 }
 
 /**
+ * Provider room id of a roomType (roomMapping: true). Where LiteAPI puts
+ * `mappedRoomId` is not documented, so every known spot is read:
+ * roomType.mappedRoomId, then each rate's mappedRoomId (first wins).
+ * Coerced to string; 0 / empty -> null.
+ */
+export function mappedRoomIdOf(roomType: unknown): string | null {
+  const node = asRecord(roomType);
+  if (!node) {
+    return null;
+  }
+  const candidates: unknown[] = [
+    pick(node, "mappedRoomId", "mapped_room_id"),
+    ...records(node.rates).map(rate =>
+      pick(rate, "mappedRoomId", "mapped_room_id"),
+    ),
+  ];
+  for (const candidate of candidates) {
+    const value = str(candidate);
+    if (value !== null && value !== "0") {
+      return value;
+    }
+  }
+  return null;
+}
+
+/**
  * One LiteAPI roomType (= one offer; `rates[]` has one rate per occupancy)
  * -> ProviderRateOffer. Net = offerRetailRate (margin 0), falling back to
  * the sum of rates[].retailRate.total.
@@ -362,11 +393,15 @@ export function mapRoomTypeToOffer(
   const tags = rates.map(rate => refundableTagOf(rate));
   const refundableTag = tags.includes("NRFN") ? "NRFN" : (tags[0] ?? null);
   const taxes = mapTaxes(rates);
+  const providerRoomId = mappedRoomIdOf(node);
 
   return {
     offerId,
     hotelId,
     roomName: uniqueJoin(rates.map(rate => str(rate.name))),
+    roomTypeName: str(node.name),
+    providerRoomId,
+    matchType: providerRoomId === null ? null : PROVIDER_ROOM_MATCH.ID,
     boardCode: str(first.boardType),
     boardName: str(first.boardName),
     netCents,
@@ -661,6 +696,57 @@ export function mapPetPolicy(data: JsonRecord): {
   };
 }
 
+function mapRoomBeds(value: unknown): ProviderRoomBed[] {
+  return records(value).map(bed => ({
+    quantity: num(bed.quantity),
+    bedType: str(pick(bed, "bedType", "bed_type", "type")),
+    bedSize: str(pick(bed, "bedSize", "bed_size", "size")),
+  }));
+}
+
+function mapRoomPhotos(value: unknown): ProviderRoomPhoto[] {
+  const photos: ProviderRoomPhoto[] = [];
+  for (const photo of records(value)) {
+    const urlHd = str(pick(photo, "hd_url", "hdUrl", "urlHd"));
+    const url = str(photo.url) ?? urlHd;
+    if (!url) {
+      continue;
+    }
+    photos.push({ url, urlHd, isMain: bool(photo.mainPhoto) === true });
+  }
+  // Main photo first, the rest keep the provider order (stable sort).
+  return photos.sort((a, b) => Number(b.isMain) - Number(a.isMain));
+}
+
+/** `data.rooms[]` of GET /data/hotel (rooms without id skipped). */
+export function mapHotelRooms(value: unknown): ProviderRoom[] {
+  const rooms: ProviderRoom[] = [];
+  const seen = new Set<string>();
+  for (const room of records(value)) {
+    const id = str(pick(room, "id", "roomId", "room_id"));
+    if (!id || seen.has(id)) {
+      continue;
+    }
+    seen.add(id);
+    rooms.push({
+      id,
+      name: str(pick(room, "roomName", "name")),
+      description: str(room.description),
+      maxAdults: num(room.maxAdults),
+      maxChildren: num(room.maxChildren),
+      maxOccupancy: num(room.maxOccupancy),
+      bedTypes: mapRoomBeds(room.bedTypes),
+      sizeSquare: num(pick(room, "roomSizeSquare", "roomSize")),
+      sizeUnit: str(room.roomSizeUnit),
+      amenities: records(room.roomAmenities)
+        .map(amenity => str(amenity.name))
+        .filter((name): name is string => name !== null),
+      photos: mapRoomPhotos(room.photos),
+    });
+  }
+  return rooms;
+}
+
 /** GET /data/hotel?hotelId= */
 export function mapHotelResponse(payload: unknown): ProviderHotel {
   const data = asRecord(dataOf(payload));
@@ -689,6 +775,7 @@ export function mapHotelResponse(payload: unknown): ProviderHotel {
       str(pick(data, "timezone", "timeZone")) ??
         str(pick(asRecord(data.location), "timezone", "timeZone")),
     ),
+    rooms: mapHotelRooms(data.rooms),
   };
 }
 
@@ -712,7 +799,37 @@ export function mapHotelSearchResponse(
       starRating: num(pick(row, "stars", "starRating")),
       petsAllowed: bool(row.petsAllowed),
       mainPhotoUrl: str(row.main_photo) ?? str(row.thumbnail),
+      facilityIds: facilityIdsOf(row),
     });
   }
   return { hotels, total: num(asRecord(payload)?.total) };
+}
+
+/** `facilityIds` of a list row: null when absent, integers only otherwise. */
+function facilityIdsOf(row: JsonRecord): number[] | null {
+  const raw = pick(row, "facilityIds", "facility_ids");
+  if (!Array.isArray(raw)) {
+    return null;
+  }
+  return raw
+    .map(value => num(value))
+    .filter(
+      (value): value is number => value !== null && Number.isInteger(value),
+    );
+}
+
+/** GET /data/facilities: `{ data: [{ facility_id, facility }] }` (tolerant). */
+export function mapFacilitiesResponse(payload: unknown): ProviderFacility[] {
+  const facilities: ProviderFacility[] = [];
+  const seen = new Set<number>();
+  for (const row of records(dataOf(payload))) {
+    const id = num(pick(row, "facility_id", "facilityId", "id"));
+    const name = str(pick(row, "facility", "name", "facility_name"));
+    if (id === null || !Number.isInteger(id) || name === null || seen.has(id)) {
+      continue;
+    }
+    seen.add(id);
+    facilities.push({ id, name });
+  }
+  return facilities;
 }

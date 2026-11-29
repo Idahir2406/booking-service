@@ -164,6 +164,9 @@ export interface AdminIncidentTimelineMessageDto {
   created_at: string;
   /** admino user that wrote it (null for traveler or legacy "v4p"). */
   actor: AdminIncidentActorDto | null;
+  /** Audience (2026-11-27): host messages start hidden from the traveler. */
+  visible_to_traveler: boolean;
+  visible_to_host: boolean;
 }
 
 /** Metadata only: never storage_key nor a path. */
@@ -174,6 +177,8 @@ export interface AdminIncidentAttachmentDto {
   size_bytes: number;
   uploaded_by: IncidentAuthor;
   created_at: string;
+  visible_to_traveler: boolean;
+  visible_to_host: boolean;
 }
 
 export interface AdminIncidentHistoryEntryDto {
@@ -272,6 +277,13 @@ export interface AdminIncidentDetailDto {
   release_hold: AdminIncidentReleaseHoldDto;
   /** Admin messages are accepted only while the incident is open. */
   can_message: boolean;
+  /**
+   * V4P-only incident (provider system): admin messages are internal notes
+   * (no audience checkboxes, no traveler/host email).
+   */
+  is_internal: boolean;
+  /** Traveler cannot see the incident now (internal or host_cannot_host in review). */
+  hidden_from_traveler: boolean;
   no_show_quote: AdminIncidentNoShowQuoteDto | null;
 }
 

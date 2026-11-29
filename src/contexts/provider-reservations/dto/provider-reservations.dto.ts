@@ -177,3 +177,44 @@ export class ProviderAdminCancelDto {
   @Min(1)
   admin_id?: number;
 }
+
+/**
+ * POST /v1/provider-reservations/live-check: live provider availability of
+ * one v4p room imported from the provider (unified /reservar flow).
+ */
+export class ProviderLiveCheckDto {
+  @IsInt()
+  @Min(1)
+  room_id!: number;
+
+  @IsDateString()
+  check_in!: string;
+
+  @IsDateString()
+  check_out!: string;
+
+  @IsInt()
+  @Min(1)
+  @Max(20)
+  adults!: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(10)
+  children?: number;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(10)
+  @IsInt({ each: true })
+  @Min(0, { each: true })
+  @Max(17, { each: true })
+  children_ages?: number[];
+
+  /** Optional: board wanted (room_board_options.id); default board else. */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  board_option_id?: number;
+}

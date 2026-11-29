@@ -46,7 +46,11 @@ import {
   INCIDENT_TYPE,
   type IncidentStatus,
   type IncidentType,
+  isHiddenFromTraveler,
+  isInternalIncident,
   isOpenIncidentStatus,
+  isVisibleToHost,
+  isVisibleToTraveler,
 } from "../utils/reservation-incident.util";
 
 /** Row of the inbox query (mysql2 raw types). */
@@ -318,6 +322,8 @@ export class ReservationIncidentAdminService {
           body: row.body,
           created_at: iso(row.created_at) ?? "",
           actor: actorByMessage.get(row.id) ?? null,
+          visible_to_traveler: isVisibleToTraveler(row),
+          visible_to_host: isVisibleToHost(row),
         }),
       ),
       attachments: attachments.map(row => this.toAttachmentDto(row)),
@@ -340,6 +346,8 @@ export class ReservationIncidentAdminService {
       allowed_next_statuses: allowedNextStatuses(incident.status),
       release_hold: await this.resolveReleaseHold(incident, reservation),
       can_message: isOpenIncidentStatus(incident.status),
+      is_internal: isInternalIncident(incident),
+      hidden_from_traveler: isHiddenFromTraveler(incident),
       no_show_quote:
         incident.type === INCIDENT_TYPE.NO_SHOW
           ? this.noShowQuote(incident, reservation, snapshot)
@@ -519,6 +527,8 @@ export class ReservationIncidentAdminService {
       size_bytes: Number(row.size_bytes),
       uploaded_by: row.uploaded_by,
       created_at: iso(row.created_at) ?? "",
+      visible_to_traveler: isVisibleToTraveler(row),
+      visible_to_host: isVisibleToHost(row),
     };
   }
 

@@ -48,6 +48,13 @@ export class ReservationIncidentAttachmentEntity {
   })
   uploaded_by!: IncidentAuthor;
 
+  /** Same audience rules as the messages (host uploads: V4P + host only). */
+  @Column({ type: "boolean", default: true })
+  visible_to_traveler!: boolean;
+
+  @Column({ type: "boolean", default: true })
+  visible_to_host!: boolean;
+
   @CreateDateColumn({ type: "datetime", precision: 6 })
   created_at!: Date;
 }

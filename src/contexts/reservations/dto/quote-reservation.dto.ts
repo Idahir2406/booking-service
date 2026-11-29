@@ -140,4 +140,26 @@ export class QuoteReservationDto {
   @Min(0)
   @Max(10)
   cribs?: number;
+
+  /**
+   * Provider rooms: ages (0-17) of the children counted in `guests`
+   * (adults = guests - children). Omitted = all adults.
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(10)
+  @IsInt({ each: true })
+  @Min(0, { each: true })
+  @Max(17, { each: true })
+  children_ages?: number[];
+
+  /**
+   * Provider rooms: total (cents, whole quote) the traveler accepted after a
+   * `provider.requires_reconfirmation` quote. Same semantics as the legacy
+   * provider quote.
+   */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  accepted_price_cents?: number;
 }

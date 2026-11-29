@@ -51,6 +51,7 @@ import { isScheduleConfigured } from "../utils/site-schedule.utils";
 import { SiteBookingSettingsWizardService } from "./site-booking-settings-wizard.service";
 import { SiteContentWizardService } from "./site-content-wizard.service";
 import { SiteDogPolicyWizardService } from "./site-dog-policy-wizard.service";
+import { SiteReviewNotifierService } from "./site-review-notifier.service";
 import { SiteServicesWizardService } from "./site-services-wizard.service";
 import { SiteWizardService } from "./site-wizard.service";
 
@@ -60,6 +61,21 @@ const ACTIVE = "S";
 
 interface SiteStatusRow {
   active: string | null;
+}
+
+interface SiteContactRow {
+  name: string | null;
+  email: string | null;
+}
+
+/** mysql2 ResultSetHeader.affectedRows (0 when the driver returns no header). */
+function affectedRows(result: unknown): number {
+  const header: unknown = Array.isArray(result) ? result[0] : result;
+  if (typeof header === "object" && header !== null) {
+    const value = (header as { affectedRows?: unknown }).affectedRows;
+    return typeof value === "number" ? value : 0;
+  }
+  return 0;
 }
 
 interface ReviewsRow {
@@ -84,6 +100,7 @@ export class SiteReviewWizardService {
     private readonly contentService: SiteContentWizardService,
     private readonly bookingSettingsService: SiteBookingSettingsWizardService,
     private readonly stripeService: StripeService,
+    private readonly notifier: SiteReviewNotifierService,
     @InjectRepository(SiteSettingsEntity)
     private readonly siteSettingsRepository: Repository<SiteSettingsEntity>,
     @InjectRepository(DogSizeEntity)
@@ -198,7 +215,22 @@ export class SiteReviewWizardService {
     }
 
     const table = this.siteSettingsRepository.metadata.tableName;
-    await this.siteSettingsRepository.manager.query(
+    const manager = this.siteSettingsRepository.manager;
+    // First submission = this request moves wizard_completed_at from NULL
+    // (row lock: a double click / retry only wins once). Re-submissions keep
+    // updating the terms but do not alert the admin again.
+    await manager.query(
+      `INSERT INTO \`${table}\` (site_id, wizard_step) VALUES (?, 1)
+       ON DUPLICATE KEY UPDATE site_id = site_id`,
+      [siteId],
+    );
+    const claimed = await manager.query(
+      `UPDATE \`${table}\` SET wizard_completed_at = NOW()
+       WHERE site_id = ? AND wizard_completed_at IS NULL`,
+      [siteId],
+    );
+    const firstSubmission = affectedRows(claimed) === 1;
+    await manager.query(
       `INSERT INTO \`${table}\`
          (site_id, wizard_step, wizard_completed_at,
           terms_accepted_at, terms_version, terms_accepted_by)
@@ -212,7 +244,31 @@ export class SiteReviewWizardService {
       [siteId, FINAL_STEP, input.terms_version, input.user_id],
     );
 
+    if (firstSubmission) {
+      await this.notifyAdmin(siteId);
+    }
     return this.get(siteId, input.user_id);
+  }
+
+  /** Admin alert of a new submission; never fails the publish. */
+  private async notifyAdmin(siteId: number): Promise<void> {
+    try {
+      const site = await this.legacyDb.queryOne<SiteContactRow>(
+        `SELECT name, email FROM ${legacyTableSql(LEGACY_TABLE.SITES1)}
+         WHERE id = ? AND customer = ?`,
+        [siteId, LEGACY_CUSTOMER],
+      );
+      const name = (site?.name ?? "").trim();
+      await this.notifier.notifySubmitted({
+        siteId,
+        siteName: name === "" ? `#${siteId}` : name,
+        hostEmail: site?.email ?? null,
+      });
+    } catch (error: unknown) {
+      this.logger.error(
+        `admin submit notification failed for site ${siteId}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   private servicePoints(

@@ -2,6 +2,7 @@ import type { ProviderCancelResult } from "../domain/provider-reservation.types"
 import type { ProviderCancellationQuoteResponse } from "../services/provider-cancellation.service";
 import type {
   ProviderCheckoutResponse,
+  ProviderLiveCheckResponse,
   ProviderQuoteResponse,
   ProviderRatesResponse,
 } from "../services/provider-reservation.service";
@@ -22,6 +23,7 @@ import { InternalApiKeyGuard } from "../../shared/guards/internal-api-key.guard"
 import {
   ProviderAdminCancelDto,
   ProviderCheckoutDto,
+  ProviderLiveCheckDto,
   ProviderQuoteDto,
   ProviderRatesQueryDto,
 } from "../dto/provider-reservations.dto";
@@ -48,6 +50,15 @@ export class ProviderReservationsController {
   @Get("rates")
   rates(@Query() query: ProviderRatesQueryDto): Promise<ProviderRatesResponse> {
     return this.service.getRates(query);
+  }
+
+  /** Live availability of one imported provider room (unified /reservar). */
+  @Post("live-check")
+  @HttpCode(200)
+  liveCheck(
+    @Body() dto: ProviderLiveCheckDto,
+  ): Promise<ProviderLiveCheckResponse> {
+    return this.service.liveCheck(dto);
   }
 
   @Post("quote")

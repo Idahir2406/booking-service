@@ -8,12 +8,18 @@ import { Injectable, Logger } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
 
+import { LEGACY_PROFILE_MODE } from "../../providers/admin/domain/provider-import";
 import { envs } from "../../shared/configs/envs";
 import { MysqlService } from "../../shared/services/mysql.service";
 import { ReservationEntity } from "../entities/reservation.entity";
 import { ReservationIncidentEntity } from "../entities/reservation-incident.entity";
 import { INCIDENT_MESSAGE_EMAIL } from "../types/reservation-email.types";
-import { type IncidentAuthor } from "../utils/reservation-incident.util";
+import {
+  INCIDENT_AUTHOR,
+  type IncidentAuthor,
+  isHiddenFromHost,
+  isHiddenFromTraveler,
+} from "../utils/reservation-incident.util";
 import { ReservationEmailService } from "./reservation-email.service";
 
 export interface IncidentMessageNotification {
@@ -23,14 +29,27 @@ export interface IncidentMessageNotification {
   event: IncidentMessageEvent;
   /** Backoffice actor (x-actor-name) for the admin copy of a V4P message. */
   actorName?: string | null;
-  /** Default both. Creation: traveler only (the admin gets incident_opened_admin). */
+  /**
+   * Default admin + traveler + host. Creation: traveler copy + host notice
+   * (the admin gets incident_opened_admin). Every list is still filtered by
+   * the audience rules below.
+   */
   recipients?: readonly IncidentMessageEmailType[];
+  /** Message audience (default true): false skips that side's email. */
+  visibleToTraveler?: boolean;
+  visibleToHost?: boolean;
 }
 
 const ALL_RECIPIENTS: readonly IncidentMessageEmailType[] = [
   INCIDENT_MESSAGE_EMAIL.ADMIN,
   INCIDENT_MESSAGE_EMAIL.TRAVELER,
+  INCIDENT_MESSAGE_EMAIL.HOST,
 ];
+
+const HOST_RECIPIENTS: ReadonlySet<IncidentMessageEmailType> = new Set([
+  INCIDENT_MESSAGE_EMAIL.HOST,
+  INCIDENT_MESSAGE_EMAIL.HOST_OPENED,
+]);
 
 interface ProfileRow {
   name: string | null;
@@ -40,6 +59,64 @@ interface ProfileRow {
 interface SiteRow {
   name: string | null;
   poblacio: string | null;
+  email?: string | null;
+  user_id?: number | string | null;
+  profile_mode?: string | null;
+}
+
+/**
+ * Host recipient of the incident emails: jsites1.email of a booking site, or
+ * of a provider site the hotel claimed (user_id set by the claim). Legacy
+ * profiles and unclaimed provider sites have no host panel: "".
+ */
+export function resolveIncidentHostEmail(site: SiteRow | null): string {
+  if (!site) {
+    return "";
+  }
+  const email = nonEmpty(site.email) ?? "";
+  if (site.profile_mode === LEGACY_PROFILE_MODE.BOOKING) {
+    return email;
+  }
+  if (
+    site.profile_mode === LEGACY_PROFILE_MODE.PROVIDER &&
+    Number(site.user_id ?? 0) > 0
+  ) {
+    return email;
+  }
+  return "";
+}
+
+/**
+ * Audience rules of one email: the admin always gets its copy; the traveler
+ * only for a message it can read on an incident it can see; the host only
+ * for a message it can read, never for its own message nor on a V4P-only
+ * incident, and only when the site has a host email.
+ */
+export function filterIncidentRecipients(
+  input: IncidentMessageNotification,
+  hostEmail: string,
+): IncidentMessageEmailType[] {
+  const requested = input.recipients ?? ALL_RECIPIENTS;
+  return requested.filter(type => {
+    if (type === INCIDENT_MESSAGE_EMAIL.ADMIN) {
+      return true;
+    }
+    if (type === INCIDENT_MESSAGE_EMAIL.TRAVELER) {
+      return (
+        input.visibleToTraveler !== false &&
+        !isHiddenFromTraveler(input.incident)
+      );
+    }
+    if (HOST_RECIPIENTS.has(type)) {
+      return (
+        hostEmail !== "" &&
+        input.visibleToHost !== false &&
+        input.author !== INCIDENT_AUTHOR.HOST &&
+        !isHiddenFromHost(input.incident)
+      );
+    }
+    return false;
+  });
 }
 
 /** Legacy text columns store "" for missing values. */
@@ -69,6 +146,11 @@ export function incidentPanelUrl(incidentId: number): string {
   return `${webBase()}/mi-perfil-textos?selTab=tv_incidencias&inc=${incidentId}`;
 }
 
+/** Host link: "Incidencias" tab of the host panel, thread open. */
+export function incidentHostPanelUrl(incidentId: number): string {
+  return `${webBase()}/mi-perfil-textos?selTab=tabinc&inc=${incidentId}`;
+}
+
 /** Admin link: admino incident detail (BOOKING_ADMIN_URL or web + /admino). */
 export function incidentAdminUrl(incidentId: number): string {
   const base = (envs.BOOKING_ADMIN_URL ?? `${webBase()}/admino`).replace(
@@ -79,11 +161,13 @@ export function incidentAdminUrl(incidentId: number): string {
 }
 
 /**
- * Incident chat emails (2026-10-25): every message (traveler or V4P) sends
- * one email to the admin (BOOKING_ADMIN_EMAIL) and one to the traveler
- * (legacy profile email, else reservation.guest_email). Called AFTER the
- * transaction committed; best effort: never throws, every failure is logged
- * and the request keeps its result.
+ * Incident chat emails (2026-10-25, host 2026-11-27): every message sends one
+ * email to the admin (BOOKING_ADMIN_EMAIL), one to the traveler (legacy
+ * profile email, else reservation.guest_email) and one to the host
+ * (jsites1.email), each filtered by the message audience
+ * (filterIncidentRecipients). Called AFTER the transaction committed; best
+ * effort: never throws, every failure is logged and the request keeps its
+ * result.
  */
 @Injectable()
 export class ReservationIncidentNotificationService {
@@ -110,7 +194,10 @@ export class ReservationIncidentNotificationService {
       );
       return;
     }
-    for (const emailType of input.recipients ?? ALL_RECIPIENTS) {
+    for (const emailType of filterIncidentRecipients(
+      input,
+      payload.host_email,
+    )) {
       try {
         const queued =
           await this.reservationEmailService.sendIncidentMessageEmail(
@@ -162,6 +249,10 @@ export class ReservationIncidentNotificationService {
       actor_name: nonEmpty(input.actorName),
       panel_url: incidentPanelUrl(incident.id),
       admin_url: incidentAdminUrl(incident.id),
+      host_email: resolveIncidentHostEmail(site),
+      host_panel_url: incidentHostPanelUrl(incident.id),
+      visible_to_traveler: input.visibleToTraveler !== false,
+      visible_to_host: input.visibleToHost !== false,
     };
   }
 
@@ -188,7 +279,7 @@ export class ReservationIncidentNotificationService {
   private async loadSite(siteId: number): Promise<SiteRow | null> {
     try {
       const row = await this.mysqlService.queryOne<SiteRow>(
-        `SELECT name, poblacio FROM \`${envs.DB_PREFIX}sites1\` WHERE id = ? LIMIT 1`,
+        `SELECT name, poblacio, email, user_id, profile_mode FROM \`${envs.DB_PREFIX}sites1\` WHERE id = ? LIMIT 1`,
         [siteId],
       );
       return row ?? null;

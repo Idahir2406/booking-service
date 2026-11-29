@@ -1,10 +1,22 @@
 import { Module } from "@nestjs/common";
 import { TypeOrmModule } from "@nestjs/typeorm";
 
+import { PaymentsModule } from "../payments/payments.module";
+import { ProviderHostInvitationEntity } from "../provider-claims/entities/provider-host-invitation.entity";
+import { RoomEntity } from "../rooms/entities/room.entity";
+import { RoomsModule } from "../rooms/rooms.module";
 import { envs } from "../shared/configs/envs";
 import { LegacyDbModule } from "../shared/legacy-db/legacy-db.module";
 import { ProviderAdminController } from "./admin/api/provider-admin.controller";
+import { parsePetsFacilityIds } from "./admin/domain/pet-facilities";
+import {
+  PET_FACILITY_CACHE_TTL_MS,
+  PET_FACILITY_CONFIG,
+  type PetFacilityConfig,
+  PetFacilityResolver,
+} from "./admin/services/pet-facility.resolver";
 import { ProviderAdminService } from "./admin/services/provider-admin.service";
+import { ProviderSiteDeletionService } from "./admin/services/provider-site-deletion.service";
 import { ACCOMMODATION_PROVIDER } from "./domain/accommodation-provider.port";
 import { ProviderOfferEntity } from "./entities/provider-offer.entity";
 import { ProviderPropertyEntity } from "./entities/provider-property.entity";
@@ -15,6 +27,8 @@ import {
 } from "./infrastructure/nuitee/nuitee.client";
 import { NuiteeProvider } from "./infrastructure/nuitee/nuitee.provider";
 import { AccommodationProviderRegistry } from "./services/accommodation-provider.registry";
+import { ProviderRoomImportService } from "./services/provider-room-import.service";
+import { ProviderRoomRatesService } from "./services/provider-room-rates.service";
 
 export function nuiteeConfigFromEnv(): NuiteeConfig {
   const apiKey = envs.NUITEE_API_KEY?.trim() ?? "";
@@ -30,6 +44,13 @@ export function nuiteeConfigFromEnv(): NuiteeConfig {
   };
 }
 
+export function petFacilityConfigFromEnv(): PetFacilityConfig {
+  return {
+    overrideIds: parsePetsFacilityIds(envs.NUITEE_PETS_FACILITY_IDS),
+    cacheTtlMs: PET_FACILITY_CACHE_TTL_MS,
+  };
+}
+
 /**
  * External accommodation providers (phase 1: port, Nuitee adapter, entities;
  * phase 2: admin import/link routes /v1/admin/providers/nuitee/*, admino
@@ -38,8 +59,15 @@ export function nuiteeConfigFromEnv(): NuiteeConfig {
  */
 @Module({
   imports: [
-    TypeOrmModule.forFeature([ProviderPropertyEntity, ProviderOfferEntity]),
+    TypeOrmModule.forFeature([
+      ProviderPropertyEntity,
+      ProviderOfferEntity,
+      ProviderHostInvitationEntity,
+      RoomEntity,
+    ]),
     LegacyDbModule,
+    PaymentsModule,
+    RoomsModule,
   ],
   controllers: [ProviderAdminController],
   providers: [
@@ -48,12 +76,20 @@ export function nuiteeConfigFromEnv(): NuiteeConfig {
     NuiteeProvider,
     { provide: ACCOMMODATION_PROVIDER, useExisting: NuiteeProvider },
     AccommodationProviderRegistry,
+    { provide: PET_FACILITY_CONFIG, useFactory: petFacilityConfigFromEnv },
+    PetFacilityResolver,
     ProviderAdminService,
+    ProviderSiteDeletionService,
+    ProviderRoomImportService,
+    ProviderRoomRatesService,
   ],
   exports: [
+    ProviderRoomImportService,
+    ProviderRoomRatesService,
     ACCOMMODATION_PROVIDER,
     AccommodationProviderRegistry,
     NuiteeProvider,
+    ProviderAdminService,
     TypeOrmModule,
   ],
 })

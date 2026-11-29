@@ -25,6 +25,12 @@ export const SITE_AUDIT_ACTION = {
   BLOCK_UPDATED: "site.block_updated",
   BLOCK_DELETED: "site.block_deleted",
   STRIPE_ACCOUNT_LINKED: "site.stripe_account_linked",
+  // iCal calendars (host panel "Calendario" tab + sync)
+  ICAL_FEED_ADDED: "site.ical_feed_added",
+  ICAL_FEED_UPDATED: "site.ical_feed_updated",
+  ICAL_FEED_DELETED: "site.ical_feed_deleted",
+  ICAL_EXPORT_ROTATED: "site.ical_export_rotated",
+  ICAL_SYNCED: "site.ical_synced",
   // Legacy host (PHP)
   LEGACY_PROFILE_UPDATED: "site.legacy_profile_updated",
   // V4P (admino, PHP)
@@ -56,6 +62,8 @@ export const SITE_AUDIT_SOURCE = {
   PANEL: "panel",
   LEGACY_PROFILE: "legacy_profile",
   ADMINO: "admino",
+  /** Automatic iCal import (cron, "sync now", pre-checkout). */
+  ICAL_SYNC: "ical_sync",
 } as const;
 
 export type SiteAuditSource =

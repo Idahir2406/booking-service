@@ -27,6 +27,9 @@ import {
 const trimString = ({ value }: { value: unknown }): unknown =>
   typeof value === "string" ? value.trim() : value;
 
+/** Host list filter: every open status (received, in_review, needs_info). */
+export const HOST_INCIDENT_STATUS_FILTER_OPEN = "open";
+
 /** Body of `POST /v1/traveler/:user_id/reservations/:id/incidents`. */
 export class CreateIncidentDto {
   @IsIn([...TRAVELER_INCIDENT_TYPES])
@@ -71,6 +74,46 @@ export class AddIncidentMessageDto {
   @IsNotEmpty()
   @MaxLength(INCIDENT_LIMITS.MESSAGE_MAX)
   body!: string;
+}
+
+/**
+ * Body of `POST /v1/incidents/:incident_id/messages` (V4P, admino). The two
+ * audience flags default to true; false/false = internal V4P note. On a
+ * V4P-only incident (provider system) both are forced to false.
+ */
+export class AddAdminIncidentMessageDto extends AddIncidentMessageDto {
+  @IsOptional()
+  @IsBoolean()
+  visible_to_traveler?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  visible_to_host?: boolean;
+}
+
+/**
+ * Body of `POST /v1/incidents/:incident_id/messages/:message_id/visibility`
+ * and `.../attachments/:attachment_id/visibility` (V4P, admino): e.g.
+ * "Mostrar al viajero" on a host message. Missing flag = unchanged.
+ */
+export class UpdateIncidentAudienceDto {
+  @IsOptional()
+  @IsBoolean()
+  visible_to_traveler?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  visible_to_host?: boolean;
+}
+
+/** Query of `GET /v1/hosts/sites/:site_id/incidents`. */
+export class HostIncidentListQueryDto {
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    value === "" ? undefined : value,
+  )
+  @IsIn([...INCIDENT_STATUSES, HOST_INCIDENT_STATUS_FILTER_OPEN])
+  status?: IncidentStatus | typeof HOST_INCIDENT_STATUS_FILTER_OPEN;
 }
 
 /** Body of `POST /v1/incidents/:incident_id/status` (V4P, internal). */
@@ -226,4 +269,83 @@ export interface TravelerIncidentThreadDto extends Omit<
   checkout: string | null;
   last_activity_at: string;
   messages: TravelerIncidentThreadMessageDto[];
+}
+
+// ------------------------------------------- host "Incidencias" tab (2026-11-27)
+
+export interface HostIncidentMessageDto {
+  id: number;
+  author_type: IncidentAuthor;
+  /** "Tú" (host) | "Viajero" | "Equipo V4P". */
+  author_display: string;
+  body: string;
+  created_at: string;
+  /**
+   * Host's own messages only: V4P already showed it to the traveler. null for
+   * the other authors (the host never learns V4P's audience choices).
+   */
+  shown_to_traveler: boolean | null;
+}
+
+export interface HostIncidentAttachmentDto extends TravelerIncidentAttachmentDto {
+  /** Host uploads only (same meaning as the message flag); null otherwise. */
+  shown_to_traveler: boolean | null;
+}
+
+/**
+ * Row of `GET /v1/hosts/sites/:site_id/incidents`. No traveler user id nor
+ * contact data: only the guest name the host already sees in its
+ * reservations list.
+ */
+export interface HostIncidentInboxItemDto {
+  id: number;
+  incident_ref: string;
+  reservation_id: number;
+  reservation_ref: string;
+  type: IncidentType;
+  status: IncidentStatus;
+  is_open: boolean;
+  blocks_payout: boolean;
+  created_at: string;
+  updated_at: string;
+  last_activity_at: string;
+  last_message_preview: string | null;
+  last_message_author: IncidentAuthor | null;
+  message_count: number;
+  attachment_count: number;
+  guest_name: string | null;
+  checkin: string | null;
+  checkout: string | null;
+}
+
+export interface HostIncidentInboxDto {
+  items: HostIncidentInboxItemDto[];
+  total: number;
+  /** Open incidents of the site (badge of the tab), independent of the filter. */
+  open_count: number;
+}
+
+/** `GET /v1/hosts/sites/:site_id/incidents/:incident_id`: full thread. */
+export interface HostIncidentThreadDto {
+  id: number;
+  incident_ref: string;
+  reservation_id: number;
+  reservation_ref: string;
+  type: IncidentType;
+  status: IncidentStatus;
+  is_open: boolean;
+  description: string;
+  blocks_payout: boolean;
+  resolution_note: string | null;
+  resolved_at: string | null;
+  created_at: string;
+  updated_at: string;
+  last_activity_at: string;
+  guest_name: string | null;
+  checkin: string | null;
+  checkout: string | null;
+  can_reply: boolean;
+  can_attach: boolean;
+  messages: HostIncidentMessageDto[];
+  attachments: HostIncidentAttachmentDto[];
 }

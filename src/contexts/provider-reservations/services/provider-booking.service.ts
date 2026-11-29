@@ -16,7 +16,7 @@ import type {
   ProviderFailureReason,
 } from "../domain/provider-reservation.types";
 
-import { Injectable, Logger } from "@nestjs/common";
+import { Injectable, Logger, Optional } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { EntityManager, Repository } from "typeorm";
 
@@ -29,7 +29,9 @@ import {
   ProviderTransientError,
 } from "../../providers/domain/provider.errors";
 import { PROVIDER_BOOKING_STATUS } from "../../providers/domain/provider.types";
+import { PlatformSettingsService } from "../../payments/services/platform-settings.service";
 import { computeSellPrice } from "../../providers/domain/provider-pricing";
+import { providerFloorWithinCharged } from "../../providers/domain/provider-room-pricing";
 import { ProviderOfferEntity } from "../../providers/entities/provider-offer.entity";
 import { ProviderPropertyEntity } from "../../providers/entities/provider-property.entity";
 import { AccommodationProviderRegistry } from "../../providers/services/accommodation-provider.registry";
@@ -118,6 +120,7 @@ export class ProviderBookingService {
     private readonly emailService: ReservationEmailService,
     private readonly alternatives: ProviderAlternativesService,
     private readonly mysqlService: MysqlService,
+    @Optional() private readonly settings?: PlatformSettingsService,
   ) {}
 
   // --------------------------------------------------------------- webhook
@@ -294,15 +297,32 @@ export class ProviderBookingService {
             "Re-prebook returned no price",
           );
         }
-        const markupRate =
-          offer.markup_rate ?? reservation.commission_rate ?? 0;
-        const newSell = computeSellPrice(netCents, markupRate).sellCents;
-        if (newSell > chargedCents) {
-          return this.fail(
-            reservationId,
-            PROVIDER_FAILURE_REASON.PRICE_INCREASED,
-            `Re-prebook sell ${newSell} > charged ${chargedCents}`,
-          );
+        const chargedRoomCents = offer.v4p_room_price_cents ?? null;
+        if (chargedRoomCents !== null) {
+          // Unified /reservar (v4p-priced room): only the accommodation part
+          // (nights x price + board) pays the provider; extras stay with V4P.
+          const minMargin =
+            (await this.settings?.get("provider_min_margin_rate")) ?? 0.05;
+          if (
+            !providerFloorWithinCharged(netCents, minMargin, chargedRoomCents)
+          ) {
+            return this.fail(
+              reservationId,
+              PROVIDER_FAILURE_REASON.PRICE_INCREASED,
+              `Re-prebook net ${netCents} floor > charged accommodation ${chargedRoomCents}`,
+            );
+          }
+        } else {
+          const markupRate =
+            offer.markup_rate ?? reservation.commission_rate ?? 0;
+          const newSell = computeSellPrice(netCents, markupRate).sellCents;
+          if (newSell > chargedCents) {
+            return this.fail(
+              reservationId,
+              PROVIDER_FAILURE_REASON.PRICE_INCREASED,
+              `Re-prebook sell ${newSell} > charged ${chargedCents}`,
+            );
+          }
         }
         offer = await this.refreshOffer(offer, {
           prebookId: prebook.prebookId,

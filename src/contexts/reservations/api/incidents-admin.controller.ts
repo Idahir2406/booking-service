@@ -18,7 +18,8 @@ import { ResolveHostCannotHostDto } from "../dto/host-cannot-host.dto";
 import { ListIncidentsQueryDto } from "../dto/incident-admin.dto";
 import { ResolveNoShowDto } from "../dto/no-show.dto";
 import {
-  AddIncidentMessageDto,
+  AddAdminIncidentMessageDto,
+  UpdateIncidentAudienceDto,
   UpdateIncidentStatusDto,
 } from "../dto/reservation-incident.dto";
 import { ReservationHostCannotHostService } from "../services/reservation-host-cannot-host.service";
@@ -136,14 +137,49 @@ export class IncidentsAdminController {
     );
   }
 
+  /** visible_to_traveler / visible_to_host (default true; false/false = internal note). */
   @Post(":incident_id/messages")
   addMessage(
     @Param("incident_id", ParseIntPipe) incidentId: number,
-    @Body() dto: AddIncidentMessageDto,
+    @Body() dto: AddAdminIncidentMessageDto,
     @Headers() headers: Record<string, unknown>,
   ) {
     return this.incidentService.addAdminMessage(
       incidentId,
+      dto,
+      actorFrom(headers),
+    );
+  }
+
+  /** "Mostrar al viajero" / hide again: audience of one message. */
+  @Post(":incident_id/messages/:message_id/visibility")
+  @HttpCode(HttpStatus.OK)
+  setMessageVisibility(
+    @Param("incident_id", ParseIntPipe) incidentId: number,
+    @Param("message_id", ParseIntPipe) messageId: number,
+    @Body() dto: UpdateIncidentAudienceDto,
+    @Headers() headers: Record<string, unknown>,
+  ) {
+    return this.incidentService.setMessageAudience(
+      incidentId,
+      messageId,
+      dto,
+      actorFrom(headers),
+    );
+  }
+
+  /** Same for one attachment (host uploads start hidden from the traveler). */
+  @Post(":incident_id/attachments/:attachment_id/visibility")
+  @HttpCode(HttpStatus.OK)
+  setAttachmentVisibility(
+    @Param("incident_id", ParseIntPipe) incidentId: number,
+    @Param("attachment_id", ParseIntPipe) attachmentId: number,
+    @Body() dto: UpdateIncidentAudienceDto,
+    @Headers() headers: Record<string, unknown>,
+  ) {
+    return this.incidentService.setAttachmentAudience(
+      incidentId,
+      attachmentId,
       dto,
       actorFrom(headers),
     );

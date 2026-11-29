@@ -21,6 +21,7 @@ import {
   incidentRef,
   isHiddenFromTraveler,
   isOpenIncidentStatus,
+  isVisibleToTraveler,
 } from "../utils/reservation-incident.util";
 import { ReservationIncidentService } from "./reservation-incident.service";
 
@@ -41,6 +42,8 @@ export const INCIDENT_PREVIEW_MAX = 140;
 export const INCIDENT_AUTHOR_DISPLAY: Record<IncidentAuthor, string> = {
   [INCIDENT_AUTHOR.TRAVELER]: "Tú",
   [INCIDENT_AUTHOR.ADMIN]: "Equipo V4P",
+  /** Only once V4P relayed the host message ("Mostrar al viajero"). */
+  [INCIDENT_AUTHOR.HOST]: "Alojamiento",
 };
 
 function iso(value: Date | string | null | undefined): string | null {
@@ -128,7 +131,7 @@ export class TravelerIncidentInboxService {
       return { items: [], total: 0 };
     }
     const ids = incidents.map(row => row.id);
-    const [messages, attachments, sites] = await Promise.all([
+    const [allMessages, allAttachments, sites] = await Promise.all([
       this.messageRepository.find({
         where: { incident_id: In(ids) },
         order: { created_at: "ASC" },
@@ -146,6 +149,9 @@ export class TravelerIncidentInboxService {
       ]),
     ]);
 
+    // Host rows V4P did not relay never reach the traveler (count, preview).
+    const messages = allMessages.filter(row => isVisibleToTraveler(row));
+    const attachments = allAttachments.filter(row => isVisibleToTraveler(row));
     const items = incidents.map((incident): TravelerIncidentInboxItemDto => {
       const reservation = byId.get(incident.reservation_id);
       const ownMessages = messages.filter(

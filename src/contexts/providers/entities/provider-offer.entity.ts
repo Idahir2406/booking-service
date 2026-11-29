@@ -73,6 +73,18 @@ export class ProviderOfferEntity {
   @Column({ type: "varchar", length: 255, nullable: true })
   room_name?: string | null;
 
+  /** Provider room id the offer was matched to (unified /reservar flow). */
+  @Column({ type: "varchar", length: 64, nullable: true })
+  provider_room_id?: string | null;
+
+  /**
+   * v4p accommodation price charged (nights x price + board, cents) when the
+   * reservation was priced by the v4p engine. null = legacy provider quote
+   * (sell = net + markup). Audit of the min-margin comparison.
+   */
+  @Column({ type: "int", nullable: true })
+  v4p_room_price_cents?: number | null;
+
   @Column({ type: "varchar", length: 16, nullable: true })
   board_code?: string | null;
 

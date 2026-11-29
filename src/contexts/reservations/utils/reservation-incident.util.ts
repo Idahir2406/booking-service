@@ -88,14 +88,94 @@ export const TRAVELER_HIDDEN_IN_REVIEW_TYPES: readonly IncidentType[] = [
   INCIDENT_TYPE.HOST_CANNOT_HOST,
 ];
 
-export function isHiddenFromTraveler(incident: {
+/** Description prefix of the provider (Nuitee) system incidents (legacy marker). */
+export const PROVIDER_INCIDENT_TAG_PREFIX = "[proveedor:";
+
+/** Fields the visibility rules read (entities and plain rows). */
+export interface IncidentVisibilityInput {
   type: IncidentType;
   status: IncidentStatus;
-}): boolean {
+  /** V4P-only incident (provider system incidents). Missing = false. */
+  is_internal?: boolean | number | null;
+  description?: string | null;
+}
+
+/**
+ * V4P-only incidents (2026-11-27): provider (Nuitee) system incidents about
+ * hotel cancellations / reconciliation. Stored with is_internal = 1 (the
+ * migration backfills the legacy "[proveedor:" rows); the prefix check is a
+ * belt-and-braces fallback for rows written before the column existed.
+ * Never shown to the traveler nor to the host; admino keeps them.
+ */
+export function isInternalIncident(incident: IncidentVisibilityInput): boolean {
+  if (incident.is_internal === true || Number(incident.is_internal) === 1) {
+    return true;
+  }
+  return (
+    typeof incident.description === "string" &&
+    incident.description.startsWith(PROVIDER_INCIDENT_TAG_PREFIX)
+  );
+}
+
+export function isHiddenFromTraveler(
+  incident: IncidentVisibilityInput,
+): boolean {
+  if (isInternalIncident(incident)) {
+    return true;
+  }
   return (
     TRAVELER_HIDDEN_IN_REVIEW_TYPES.includes(incident.type) &&
     incident.status === INCIDENT_STATUS.IN_REVIEW
   );
+}
+
+/**
+ * Host "Incidencias" tab (2026-11-27): the host sees every incident of its
+ * site's reservations (traveler-opened, its own no_show / host_cannot_host,
+ * system force_majeure / charge_issue) except the V4P-only ones.
+ */
+export function isHiddenFromHost(incident: IncidentVisibilityInput): boolean {
+  return isInternalIncident(incident);
+}
+
+/**
+ * Per-message / per-attachment audience. Columns default to 1; a missing
+ * value (legacy row, in-memory fixture) counts as visible, only an explicit
+ * false / 0 hides it.
+ */
+export interface IncidentAudienceInput {
+  visible_to_traveler?: boolean | number | null;
+  visible_to_host?: boolean | number | null;
+}
+
+function audienceFlag(value: boolean | number | null | undefined): boolean {
+  return !(value === false || value === 0);
+}
+
+export function isVisibleToTraveler(row: IncidentAudienceInput): boolean {
+  return audienceFlag(row.visible_to_traveler);
+}
+
+export function isVisibleToHost(row: IncidentAudienceInput): boolean {
+  return audienceFlag(row.visible_to_host);
+}
+
+export interface IncidentAudience {
+  visible_to_traveler: boolean;
+  visible_to_host: boolean;
+}
+
+/**
+ * Default audience of a new message / attachment by author: traveler -> both
+ * sides; host -> V4P + host only (V4P moderates and may relay it with
+ * "Mostrar al viajero"); admin -> chosen by V4P (default both).
+ */
+export function defaultIncidentAudience(
+  author: IncidentAuthor,
+): IncidentAudience {
+  return author === INCIDENT_AUTHOR.HOST
+    ? { visible_to_traveler: false, visible_to_host: true }
+    : { visible_to_traveler: true, visible_to_host: true };
 }
 
 export function isOpenIncidentStatus(status: IncidentStatus): boolean {
@@ -123,6 +203,8 @@ export const incidentStateMachine = defineStateMachine<IncidentStatus>({
 export const INCIDENT_AUTHOR = {
   TRAVELER: "traveler",
   ADMIN: "admin",
+  /** Host of the reservation's site (2026-11-27, host "Incidencias" tab). */
+  HOST: "host",
 } as const;
 
 export type IncidentAuthor =
@@ -134,6 +216,8 @@ export const INCIDENT_AUTHORS = Object.values(INCIDENT_AUTHOR);
 export const INCIDENT_ERROR = {
   /** Message/attachment on a resolved incident (409). */
   INCIDENT_CLOSED: "incident_closed",
+  /** Visibility change asked on a V4P-only incident (400). */
+  INCIDENT_INTERNAL: "incident_internal",
 } as const;
 
 /** Human reference used in emails and the panel (#INC-12). */
@@ -146,12 +230,12 @@ export const INCIDENT_LIMITS = {
   DESCRIPTION_MIN: 20,
   DESCRIPTION_MAX: 2000,
   MESSAGE_MAX: 2000,
-  /** D5: max files per incident (5 MB each, enforced by PHP). */
+  /** D5: max files per incident AND uploader side (5 MB each, enforced by PHP). */
   MAX_ATTACHMENTS: 5,
   MAX_ATTACHMENT_BYTES: 5 * 1024 * 1024,
   /** Anti-spam: total incidents per reservation (open or not). */
   MAX_INCIDENTS_PER_RESERVATION: 10,
-  /** Anti-spam: messages in one thread. */
+  /** Anti-spam: messages in one thread per author side (traveler/host/admin). */
   MAX_MESSAGES_PER_INCIDENT: 50,
   /** Report window after checkout (capabilities.can_report_incident). */
   REPORT_WINDOW_DAYS: 30,

@@ -26,6 +26,8 @@ const PUBLIC_ROUTES = [
   "POST reservations/checkout",
   "GET reservations/:id",
   "GET rooms/by-site/:site_id/public",
+  // iCal export polled by Airbnb/Booking/VRBO (secret token in the path)
+  "GET ical/rooms/:roomId/:token.ics",
 ].sort();
 
 type Constructor = abstract new (...args: never[]) => unknown;
@@ -127,6 +129,10 @@ describe("InternalApiKeyGuard coverage", () => {
 
     for (const route of [
       "GET reservations/by-site/:site_id/range",
+      "GET reservations/by-site/:site_id/occupancy",
+      // Host "Resumen" + "Estadísticas" tabs
+      "GET hosts/sites/:site_id/dashboard",
+      "GET hosts/sites/:site_id/stats",
       "POST reservations/:id/cancel",
       "POST reservations/:id/cancel-traveler",
       "POST reservations/:id/exceptional-refund",
@@ -180,6 +186,38 @@ describe("InternalApiKeyGuard coverage", () => {
       "POST reservation-changes/:request_id/proposals",
       "POST reservation-alternatives/:reservation_id/quote",
       "POST reservation-alternatives/:reservation_id",
+      // Hotel claims its imported provider profile (provider-host-claim)
+      "POST admin/providers/nuitee/sites/:siteId/invitation",
+      "POST admin/providers/nuitee/sites/:siteId/invitation/resend",
+      "POST admin/providers/nuitee/sites/:siteId/invitation/revoke",
+      "POST admin/providers/nuitee/sites/:siteId/review/approve",
+      "POST admin/providers/nuitee/sites/:siteId/review/reject",
+      "POST provider-claims/verify",
+      "POST provider-claims/claim",
+      "POST provider-claims/request-new",
+      "POST provider-claims/sites/:siteId/submit",
+      "POST provider-claims/sites/:siteId/notify-content-change",
+      // Provider rooms + unified /reservar (provider-rooms-unified-booking)
+      "POST provider-reservations/live-check",
+      "POST admin/providers/nuitee/sites/:siteId/rooms/import",
+      "POST admin/providers/nuitee/sites/:siteId/rooms/:roomId/images-imported",
+      // Reviews (reseñas): traveler, host tab, public read (PHP), admino
+      "GET traveler/:user_id/reviews/pending",
+      "GET traveler/:user_id/reviews",
+      "POST traveler/:user_id/reservations/:id/review",
+      "GET hosts/sites/:site_id/reviews",
+      "POST hosts/sites/:site_id/reviews/:review_id/reply",
+      "POST hosts/sites/:site_id/reviews/:review_id/report",
+      "GET reviews/sites/:site_id/summary",
+      "GET reviews/summaries",
+      "GET reviews/sites/:site_id",
+      "POST reviews/:review_id/reports",
+      "GET admin/reviews",
+      "GET admin/reviews/:review_id",
+      "POST admin/reviews/:review_id/hide",
+      "POST admin/reviews/:review_id/unhide",
+      "POST admin/reviews/:review_id/reports/dismiss",
+      "POST admin/reviews/:review_id/reply-visibility",
     ]) {
       expect(byRoute.get(route)).toBe(true);
     }

@@ -7,10 +7,12 @@ import type {
   DuplicateMatch,
   GeoPoint,
 } from "../domain/duplicate-detection";
+import type { RoomImportResult } from "../../services/provider-room-import.service";
 import type {
   ImagesImportedDto,
   ImportProviderHotelDto,
   LinkProviderHotelDto,
+  RoomImagesImportedDto,
   SearchProviderHotelsQueryDto,
   UnlinkProviderSiteDto,
   UpdateProviderPetsDto,
@@ -24,12 +26,20 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
   ServiceUnavailableException,
   UnprocessableEntityException,
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { EntityManager, Not, Repository } from "typeorm";
+import { EntityManager, In, Not, Repository } from "typeorm";
 
+import {
+  type InvitationSummary,
+  latestBySite,
+  toInvitationSummary,
+} from "../../../provider-claims/domain/provider-claim";
+import { ProviderHostInvitationEntity } from "../../../provider-claims/entities/provider-host-invitation.entity";
+import { RoomEntity } from "../../../rooms/entities/room.entity";
 import { LegacyDbService } from "../../../shared/legacy-db/legacy-db.service";
 import {
   LEGACY_CUSTOMER,
@@ -51,7 +61,9 @@ import {
   ProviderPropertyEntity,
   type ProviderPropertyStatus,
 } from "../../entities/provider-property.entity";
+import { ROOM_IMPORT_MODE } from "../../domain/provider-room-import";
 import { AccommodationProviderRegistry } from "../../services/accommodation-provider.registry";
+import { ProviderRoomImportService } from "../../services/provider-room-import.service";
 import {
   boundingBox,
   DUPLICATE_LIMITS,
@@ -60,6 +72,11 @@ import {
   parseLegacyCoordinate,
   toGeoPoint,
 } from "../domain/duplicate-detection";
+import {
+  derivePetsAllowed,
+  filterPetFriendly,
+  petsSearchFilter,
+} from "../domain/pet-facilities";
 import {
   buildContentSnapshot,
   canActivate,
@@ -77,6 +94,7 @@ import {
   toPreviousProfileMode,
   uniqueSlug,
 } from "../domain/provider-import";
+import { PetFacilityResolver } from "./pet-facility.resolver";
 
 const PROVIDER = PROVIDER_NAME.NUITEE;
 const SEARCH_DEFAULT_LIMIT = 25;
@@ -107,6 +125,7 @@ interface SiteRow {
   active: string | null;
   profile_mode: string | null;
   premium: number | null;
+  user_id: number | null;
 }
 
 interface PoblacionRow {
@@ -162,12 +181,41 @@ export interface ProviderSiteView {
   images_imported_count: number;
   last_synced_at: string | null;
   updated_at: string | null;
+  /** Hotel invitation (latest one), null = never invited. */
+  invitation: InvitationSummary | null;
+  /** Post-publish dog policy change waiting for V4P review. */
+  pets_changes_pending: boolean;
+  /** v4p_jsites1.user_id is set (a host account owns the profile). */
+  claimed: boolean;
+  /** v4p rooms of the site (provider rooms + any own room). */
+  rooms_count: number;
+}
+
+export interface ProviderSiteRoomView {
+  id: number;
+  name: string;
+  is_active: boolean;
+  price_per_night: number;
+  max_guests: number;
+  provider_room_id: string | null;
+  /** Remote provider photos (web downloads them to images/jrooms/). */
+  photo_urls: string[];
+  /** image1..image5 already set (non-empty, in order). */
+  images: string[];
+  image1: string | null;
+  image2: string | null;
+  image3: string | null;
+  image4: string | null;
+  image5: string | null;
+  host_edited_fields: string[];
+  provider_synced_at: string | null;
 }
 
 export interface ProviderSiteDetailView extends ProviderSiteView {
   /** Remote provider photos (admino downloads them, web owns the files). */
   images: { url: string; url_hd: string | null; caption: string | null }[];
   hotel_name: string | null;
+  rooms: ProviderSiteRoomView[];
 }
 
 /**
@@ -185,6 +233,12 @@ export class ProviderAdminService {
     private readonly propertyRepository: Repository<ProviderPropertyEntity>,
     private readonly registry: AccommodationProviderRegistry,
     private readonly legacyDb: LegacyDbService,
+    private readonly petFacilities: PetFacilityResolver,
+    // Last so existing unit tests keep their positional fakes.
+    @InjectRepository(ProviderHostInvitationEntity)
+    private readonly invitationRepository?: Repository<ProviderHostInvitationEntity>,
+    @Optional()
+    private readonly roomImport?: ProviderRoomImportService,
   ) {}
 
   // ---------------------------------------------------------------- search
@@ -194,18 +248,28 @@ export class ProviderAdminService {
     total: number | null;
     limit: number;
     offset: number;
+    /** Rows the provider returned before the local pets post-filter (paging). */
+    provider_count: number;
+    pets_only: boolean;
+    pets_filter_applied: boolean;
+    pets_facility_ids: number[];
   }> {
     const hasCoords = query.lat !== undefined && query.lng !== undefined;
     const city = (query.city ?? "").trim();
     const country = (query.country ?? "").trim().toUpperCase();
-    if (!hasCoords && (city === "" || country === "")) {
+    // Solo el país es obligatorio (por defecto ES). Ciudad, coordenadas y nombre son filtros opcionales.
+    if (country === "") {
       throw new BadRequestException({
         code: PROVIDER_ADMIN_ERROR.INVALID_SEARCH,
-        message: "Indica ciudad y país, o latitud y longitud.",
+        message: "Indica el país.",
       });
     }
     const limit = query.limit ?? SEARCH_DEFAULT_LIMIT;
     const offset = query.offset ?? 0;
+    const petsOnly = query.pets_only ?? true;
+    const petsResolution = petsOnly ? await this.petFacilities.resolve() : null;
+    const petIds = petsResolution?.ids ?? [];
+    const petsFilter = petsSearchFilter(petIds);
     const result = await this.callProvider(() =>
       this.registry.get(PROVIDER).searchHotels({
         countryCode: country === "" ? undefined : country,
@@ -217,29 +281,42 @@ export class ProviderAdminService {
           : undefined,
         limit,
         offset,
+        hotelName: (query.hotel_name ?? "").trim() || undefined,
+        ...petsFilter,
       }),
     );
 
-    const linked = await this.linkedSitesByHotel(
-      result.hotels.map(hotel => hotel.id),
-    );
+    // Post-filter: rows whose facility list is known and lacks every pets id.
+    const found = petsOnly
+      ? filterPetFriendly(result.hotels, petIds)
+      : result.hotels;
+    const linked = await this.linkedSitesByHotel(found.map(hotel => hotel.id));
     const excluded = await this.linkedSiteIds();
-    const candidates = await this.duplicateCandidates(result.hotels);
-    const hotels = result.hotels.map(hotel => ({
+    const candidates = await this.duplicateCandidates(found);
+    const hotels = found.map(hotel => ({
       id: hotel.id,
       name: hotel.name,
       address: hotel.address,
       latitude: hotel.latitude,
       longitude: hotel.longitude,
       star_rating: hotel.starRating,
-      pets_allowed: hotel.petsAllowed,
+      pets_allowed: derivePetsAllowed(hotel, petIds),
       main_photo_url: hotel.mainPhotoUrl,
       linked_site_id: linked.get(hotel.id) ?? null,
       duplicates: linked.has(hotel.id)
         ? []
         : findDuplicates(hotel, candidates, excluded),
     }));
-    return { hotels, total: result.total, limit, offset };
+    return {
+      hotels,
+      total: result.total,
+      limit,
+      offset,
+      provider_count: result.hotels.length,
+      pets_only: petsOnly,
+      pets_filter_applied: petsOnly && petIds.length > 0,
+      pets_facility_ids: petIds,
+    };
   }
 
   async getHotel(hotelId: string): Promise<{
@@ -282,6 +359,8 @@ export class ProviderAdminService {
     duplicates: DuplicateMatch[];
     needs_pets_review: boolean;
     images_pending: number;
+    /** Rooms copied from the provider (null = not attempted / failed). */
+    rooms?: RoomImportResult | null;
   }> {
     await this.assertHotelFree(dto.hotel_id);
     const hotel = await this.fetchHotel(dto.hotel_id);
@@ -352,6 +431,10 @@ export class ProviderAdminService {
     this.logger.log(
       `Imported ${PROVIDER} hotel ${hotel.id} as site ${result.siteId} (${actor?.name ?? "admino"})`,
     );
+    const rooms = await this.importRoomsSafely(result.siteId, {
+      hotel,
+      tipsite: dto.tipsite ?? null,
+    });
     return {
       imported: true,
       site_id: result.siteId,
@@ -360,6 +443,7 @@ export class ProviderAdminService {
       duplicates,
       needs_pets_review: true,
       images_pending: hotel.images.length,
+      rooms,
     };
   }
 
@@ -375,6 +459,7 @@ export class ProviderAdminService {
     site_id: number;
     status: ProviderPropertyStatus | null;
     previous_profile_mode: string | null;
+    rooms?: RoomImportResult | null;
   }> {
     const site = await this.findSite(dto.site_id);
     await this.assertSiteFree(site.id);
@@ -430,7 +515,11 @@ export class ProviderAdminService {
     this.logger.log(
       `Linked ${PROVIDER} hotel ${hotel.id} to site ${site.id} (was ${previous}; ${futureInternal} future internal reservations)`,
     );
+    // Case B: rooms only when the site has none (never mixed with own rooms;
+    // the import plan skips sites with their own rooms).
+    const rooms = await this.importRoomsSafely(site.id, { hotel });
     return {
+      rooms,
       linked: true,
       requires_confirmation: false,
       future_internal_reservations: futureInternal,
@@ -451,16 +540,31 @@ export class ProviderAdminService {
       order: { updated_at: "DESC" },
       take: 500,
     });
-    const sites = await this.sitesById(properties.map(row => row.site_id));
+    const siteIds = properties.map(row => row.site_id);
+    const sites = await this.sitesById(siteIds);
+    const invitations = await this.latestInvitations(siteIds);
+    const roomCounts = await this.roomCounts(siteIds);
     return properties.map(row =>
-      this.toSiteView(row, sites.get(row.site_id) ?? null),
+      this.toSiteView(
+        row,
+        sites.get(row.site_id) ?? null,
+        invitations.get(Number(row.site_id)) ?? null,
+        roomCounts.get(Number(row.site_id)) ?? 0,
+      ),
     );
   }
 
   async getSite(siteId: number): Promise<ProviderSiteDetailView> {
     const property = await this.findProperty(siteId);
     const sites = await this.sitesById([siteId]);
-    const view = this.toSiteView(property, sites.get(siteId) ?? null);
+    const invitations = await this.latestInvitations([siteId]);
+    const rooms = await this.siteRooms(siteId);
+    const view = this.toSiteView(
+      property,
+      sites.get(siteId) ?? null,
+      invitations.get(siteId) ?? null,
+      rooms.length,
+    );
     const content = property.content_snapshot as Partial<ProviderHotel> | null;
     const images = Array.isArray(content?.images) ? content.images : [];
     return {
@@ -473,7 +577,118 @@ export class ProviderAdminService {
           url_hd: image.urlHd ?? null,
           caption: image.caption ?? null,
         })),
+      rooms,
     };
+  }
+
+  // ---------------------------------------------------------------- rooms
+
+  /** Admin re-run of the room import (idempotent, existing sites). */
+  async importRooms(siteId: number): Promise<RoomImportResult> {
+    await this.findProperty(siteId);
+    if (!this.roomImport) {
+      throw new ServiceUnavailableException("room import unavailable");
+    }
+    const importer = this.roomImport;
+    return this.callProvider(() =>
+      importer.importForSite(siteId, { mode: ROOM_IMPORT_MODE.IMPORT }),
+    );
+  }
+
+  /** web downloaded the room photos: file names -> image1..image5. */
+  async markRoomImagesImported(
+    siteId: number,
+    roomId: number,
+    dto: RoomImagesImportedDto,
+  ): Promise<ProviderSiteDetailView> {
+    await this.findProperty(siteId);
+    const repository = this.propertyRepository.manager.getRepository(RoomEntity);
+    const room = await repository.findOne({
+      where: { id: roomId, site_id: siteId },
+    });
+    if (!room) {
+      throw new NotFoundException(`room ${roomId} not found in site ${siteId}`);
+    }
+    const files = dto.files.map(file => file.trim());
+    const slot = (index: number): string | undefined => {
+      const file = files[index];
+      return file === undefined || file === "" ? (null as unknown as undefined) : file;
+    };
+    await repository.update(roomId, {
+      image1: slot(0),
+      image2: slot(1),
+      image3: slot(2),
+      image4: slot(3),
+      image5: slot(4),
+    });
+    return this.getSite(siteId);
+  }
+
+  private async importRoomsSafely(
+    siteId: number,
+    options: { hotel: ProviderHotel; tipsite?: string | null },
+  ): Promise<RoomImportResult | null> {
+    if (!this.roomImport) {
+      return null;
+    }
+    try {
+      return await this.roomImport.importForSite(siteId, {
+        mode: ROOM_IMPORT_MODE.IMPORT,
+        hotel: options.hotel,
+        tipsite: options.tipsite ?? null,
+      });
+    } catch (error) {
+      // The profile is linked anyway: the admin re-runs rooms/import.
+      this.logger.error(
+        `Room import failed for site ${siteId}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return null;
+    }
+  }
+
+  private async roomCounts(
+    siteIds: readonly number[],
+  ): Promise<Map<number, number>> {
+    const map = new Map<number, number>();
+    if (siteIds.length === 0) {
+      return map;
+    }
+    const rows = (await this.propertyRepository.manager
+      .getRepository(RoomEntity)
+      .createQueryBuilder("r")
+      .select("r.site_id", "site_id")
+      .addSelect("COUNT(*)", "total")
+      .where("r.site_id IN (:...ids)", { ids: [...siteIds] })
+      .groupBy("r.site_id")
+      .getRawMany()) as { site_id: number | string; total: number | string }[];
+    for (const row of rows) {
+      map.set(Number(row.site_id), Number(row.total));
+    }
+    return map;
+  }
+
+  private async siteRooms(siteId: number): Promise<ProviderSiteRoomView[]> {
+    const rooms = await this.propertyRepository.manager
+      .getRepository(RoomEntity)
+      .find({ where: { site_id: siteId }, order: { sort_order: "ASC", id: "ASC" } });
+    return rooms.map(room => ({
+      id: room.id,
+      name: room.name,
+      is_active: Boolean(room.is_active),
+      price_per_night: Number(room.price_per_night),
+      max_guests: Number(room.max_guests),
+      provider_room_id: room.provider_room_id ?? null,
+      photo_urls: room.provider_room_json?.photo_urls ?? [],
+      images: [room.image1, room.image2, room.image3, room.image4, room.image5]
+        .filter((file): file is string => typeof file === "string" && file !== ""),
+      image1: room.image1 || null,
+      image2: room.image2 || null,
+      image3: room.image3 || null,
+      image4: room.image4 || null,
+      image5: room.image5 || null,
+      host_edited_fields: room.host_edited_fields ?? [],
+      provider_synced_at: toIso(room.provider_synced_at ?? null),
+    }));
   }
 
   async updateStatus(
@@ -481,43 +696,56 @@ export class ProviderAdminService {
     dto: UpdateProviderStatusDto,
     actor: AdminActorRef | null,
   ): Promise<ProviderSiteView> {
-    await this.legacyDb.transaction(async manager => {
-      const property = await this.findProperty(siteId, manager);
-      const site = await this.lockSite(manager, siteId);
-      if (site.profile_mode !== LEGACY_PROFILE_MODE.PROVIDER) {
-        throw new ConflictException({
-          code: PROVIDER_ADMIN_ERROR.NOT_IN_PROVIDER_MODE,
-          message: "El alojamiento ya no está vinculado al proveedor.",
-        });
-      }
-      if (
-        dto.status === PROVIDER_PROPERTY_STATUS.ACTIVE &&
-        !canActivate(readPetsSnapshot(property.pets_snapshot))
-      ) {
-        throw new UnprocessableEntityException({
-          code: PROVIDER_ADMIN_ERROR.PETS_REVIEW_REQUIRED,
-          message:
-            "Revisa y guarda la política de perros (admitidos) antes de publicar.",
-        });
-      }
-      const origin = readContentExtras(property.content_snapshot).origin;
-      // Case A owns its profile: publishing shows it, delisting hides it.
-      // Case B profiles keep their own visibility (they existed before).
-      if (origin === PROPERTY_ORIGIN.IMPORT) {
-        if (dto.status === PROVIDER_PROPERTY_STATUS.ACTIVE) {
-          await this.setSiteActive(manager, siteId, true);
-        } else if (dto.status === PROVIDER_PROPERTY_STATUS.DELISTED) {
-          await this.setSiteActive(manager, siteId, false);
-        }
-      }
-      await manager
-        .getRepository(ProviderPropertyEntity)
-        .update(property.id, { status: dto.status });
-    });
+    await this.legacyDb.transaction(manager =>
+      this.applyStatus(manager, siteId, dto.status),
+    );
     this.logger.log(
       `Provider site ${siteId} -> ${dto.status} (${actor?.name ?? "admino"})`,
     );
     return this.getSite(siteId);
+  }
+
+  /**
+   * Status change inside the caller's transaction (also used by the hotel
+   * claim approval, provider-claims). Same gates for every caller: provider
+   * mode, and pets reviewed + allowed before publishing.
+   */
+  async applyStatus(
+    manager: EntityManager,
+    siteId: number,
+    status: ProviderPropertyStatus,
+  ): Promise<void> {
+    const property = await this.findProperty(siteId, manager);
+    const site = await this.lockSite(manager, siteId);
+    if (site.profile_mode !== LEGACY_PROFILE_MODE.PROVIDER) {
+      throw new ConflictException({
+        code: PROVIDER_ADMIN_ERROR.NOT_IN_PROVIDER_MODE,
+        message: "El alojamiento ya no está vinculado al proveedor.",
+      });
+    }
+    if (
+      status === PROVIDER_PROPERTY_STATUS.ACTIVE &&
+      !canActivate(readPetsSnapshot(property.pets_snapshot))
+    ) {
+      throw new UnprocessableEntityException({
+        code: PROVIDER_ADMIN_ERROR.PETS_REVIEW_REQUIRED,
+        message:
+          "Revisa y guarda la política de perros (admitidos) antes de publicar.",
+      });
+    }
+    const origin = readContentExtras(property.content_snapshot).origin;
+    // Case A owns its profile: publishing shows it, delisting hides it.
+    // Case B profiles keep their own visibility (they existed before).
+    if (origin === PROPERTY_ORIGIN.IMPORT) {
+      if (status === PROVIDER_PROPERTY_STATUS.ACTIVE) {
+        await this.setSiteActive(manager, siteId, true);
+      } else if (status === PROVIDER_PROPERTY_STATUS.DELISTED) {
+        await this.setSiteActive(manager, siteId, false);
+      }
+    }
+    await manager
+      .getRepository(ProviderPropertyEntity)
+      .update(property.id, { status });
   }
 
   async updatePets(
@@ -852,7 +1080,7 @@ export class ProviderAdminService {
 
   private async findSite(siteId: number): Promise<SiteRow> {
     const row = await this.legacyDb.queryOne<SiteRow>(
-      `SELECT id, name, alias_l1, active, profile_mode, premium
+      `SELECT id, name, alias_l1, active, profile_mode, premium, user_id
        FROM ${legacyTableSql(LEGACY_TABLE.SITES1)}
        WHERE id = ? AND customer = ?`,
       [siteId, LEGACY_CUSTOMER],
@@ -871,7 +1099,7 @@ export class ProviderAdminService {
     siteId: number,
   ): Promise<SiteRow> {
     const row = await this.legacyDb.queryOne<SiteRow>(
-      `SELECT id, name, alias_l1, active, profile_mode, premium
+      `SELECT id, name, alias_l1, active, profile_mode, premium, user_id
        FROM ${legacyTableSql(LEGACY_TABLE.SITES1)}
        WHERE id = ? AND customer = ? ${CONTENT_ROW_LOCK}`,
       [siteId, LEGACY_CUSTOMER],
@@ -894,7 +1122,7 @@ export class ProviderAdminService {
       return map;
     }
     const rows = await this.legacyDb.query<SiteRow>(
-      `SELECT id, name, alias_l1, active, profile_mode, premium
+      `SELECT id, name, alias_l1, active, profile_mode, premium, user_id
        FROM ${legacyTableSql(LEGACY_TABLE.SITES1)}
        WHERE customer = ? AND id IN (?)`,
       [LEGACY_CUSTOMER, [...ids]],
@@ -1117,9 +1345,24 @@ export class ProviderAdminService {
     );
   }
 
+  private async latestInvitations(
+    siteIds: readonly number[],
+  ): Promise<Map<number, ProviderHostInvitationEntity>> {
+    if (siteIds.length === 0 || !this.invitationRepository) {
+      return new Map();
+    }
+    const rows = await this.invitationRepository.find({
+      where: { site_id: In([...new Set(siteIds.map(Number))]) },
+      order: { id: "DESC" },
+    });
+    return latestBySite(rows);
+  }
+
   private toSiteView(
     property: ProviderPropertyEntity,
     site: SiteRow | null,
+    invitation: ProviderHostInvitationEntity | null,
+    roomsCount = 0,
   ): ProviderSiteView {
     const pets = readPetsSnapshot(property.pets_snapshot);
     const extras = readContentExtras(property.content_snapshot);
@@ -1142,6 +1385,13 @@ export class ProviderAdminService {
       images_imported_count: extras.images_imported_count,
       last_synced_at: toIso(property.last_synced_at ?? null),
       updated_at: toIso(property.updated_at),
+      invitation: toInvitationSummary(invitation),
+      pets_changes_pending: Boolean(property.pets_changes_pending),
+      claimed:
+        site?.user_id !== null &&
+        site?.user_id !== undefined &&
+        Number(site.user_id) > 0,
+      rooms_count: roomsCount,
     };
   }
 }

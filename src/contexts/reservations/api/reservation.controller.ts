@@ -1,6 +1,7 @@
 import type { FeedbackSummaryDto } from "../dto/feedback-summary.dto";
 import type { PublicRoomCalendarDto } from "../dto/public-room-calendar.dto";
 import type { ReservationWithRoomName } from "../dto/reservation-with-room.dto";
+import type { SiteOccupancy } from "../utils/reservation-occupancy.util";
 
 import {
   Body,
@@ -35,6 +36,7 @@ import { ReservationHistoryService } from "../services/reservation-history.servi
 import { ReservationHostCannotHostService } from "../services/reservation-host-cannot-host.service";
 import { ReservationLifecycleService } from "../services/reservation-lifecycle.service";
 import { ReservationNoShowService } from "../services/reservation-no-show.service";
+import { ReservationOccupancyService } from "../services/reservation-occupancy.service";
 import { ReservationRefundService } from "../services/reservation-refund.service";
 
 /**
@@ -57,6 +59,7 @@ export class ReservationController {
     private readonly noShowService: ReservationNoShowService,
     private readonly hostCannotHostService: ReservationHostCannotHostService,
     private readonly historyService: ReservationHistoryService,
+    private readonly occupancyService: ReservationOccupancyService,
   ) {}
 
   @Get("by-site/:site_id/range")
@@ -72,6 +75,22 @@ export class ReservationController {
     );
     // eslint-disable-next-line @typescript-eslint/no-unsafe-return -- TypeORM query builder
     return rows;
+  }
+
+  /**
+   * Read-only occupancy calendar of the host panel (Reservas tab): per room,
+   * night ranges reserved / blocked / external (iCal) / unavailable. `from`
+   * and `to` are inclusive nights (YYYY-MM-DD), max 62. Provider sites get
+   * only their v4p reservations (no blocks / availability).
+   */
+  @Get("by-site/:site_id/occupancy")
+  @UseGuards(InternalApiKeyGuard)
+  getSiteOccupancy(
+    @Param("site_id", ParseIntPipe) site_id: number,
+    @Query("from") from: string,
+    @Query("to") to: string,
+  ): Promise<SiteOccupancy> {
+    return this.occupancyService.getSiteOccupancy(site_id, from, to);
   }
 
   @Get("public/rooms/:room_id/calendar")

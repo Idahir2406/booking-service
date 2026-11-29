@@ -1,4 +1,5 @@
 import type {
+  AddAdminIncidentMessageDto,
   AddIncidentAttachmentDto,
   AddIncidentMessageDto,
   AdminIncidentDto,
@@ -10,6 +11,7 @@ import type {
   TravelerIncidentDto,
   TravelerIncidentListDto,
   TravelerIncidentMessageDto,
+  UpdateIncidentAudienceDto,
   UpdateIncidentStatusDto,
 } from "../dto/reservation-incident.dto";
 
@@ -53,18 +55,25 @@ import {
   adminActorPayload,
   type IncidentAdminActor,
 } from "../utils/incident-admin.util";
+import { isProviderReservation } from "../utils/provider-reservation.util";
 import {
+  defaultIncidentAudience,
   INCIDENT_AUTHOR,
   INCIDENT_ERROR,
   INCIDENT_LIMITS,
   INCIDENT_STATUS,
   INCIDENT_TYPE,
+  type IncidentAudience,
   type IncidentAuthor,
   incidentStateMachine,
   type IncidentType,
+  isHiddenFromHost,
   isHiddenFromTraveler,
+  isInternalIncident,
   isOpenIncidentStatus,
   isPayoutBlockingIncidentType,
+  isVisibleToHost,
+  isVisibleToTraveler,
   OPEN_INCIDENT_STATUSES,
   resolveReportableIncidentTypes,
 } from "../utils/reservation-incident.util";
@@ -182,7 +191,12 @@ export class ReservationIncidentService {
         );
 
         let payoutTransition: LedgerTransition | null = null;
-        if (isPayoutBlockingIncidentType(dto.type)) {
+        // Provider (Nuitee) stays have no host payout: no dispute, no block
+        // (V4P handles the claim with the provider); the incident still opens.
+        if (
+          isPayoutBlockingIncidentType(dto.type) &&
+          !isProviderReservation(reservation)
+        ) {
           const dispute = await this.openIncidentDispute(
             manager,
             reservation.id,
@@ -211,6 +225,9 @@ export class ReservationIncidentService {
             dispute_id: incident.dispute_id,
             blocks_payout: incident.blocks_payout,
             payout_transition: payoutTransition,
+            ...(isProviderReservation(reservation)
+              ? { payout_skipped: "provider_reservation" }
+              : {}),
           },
         );
         return { reservation, incident };
@@ -223,7 +240,11 @@ export class ReservationIncidentService {
       author: INCIDENT_AUTHOR.TRAVELER,
       body: outcome.incident.description,
       event: INCIDENT_MESSAGE_EVENT.OPENED,
-      recipients: [INCIDENT_MESSAGE_EMAIL.TRAVELER],
+      // Traveler copy + host notice (the admin gets incident_opened_admin).
+      recipients: [
+        INCIDENT_MESSAGE_EMAIL.TRAVELER,
+        INCIDENT_MESSAGE_EMAIL.HOST_OPENED,
+      ],
     });
     return this.toTravelerDto(outcome.incident, {
       messages: [],
@@ -258,43 +279,11 @@ export class ReservationIncidentService {
       const incident = await this.lockIncident(manager, incidentId);
       this.assertIncidentOwner(incident, userId);
       this.assertIncidentOpen(incident);
-
-      const repository = manager.getRepository(
-        ReservationIncidentAttachmentEntity,
-      );
-      const sameKey = await repository.findOne({
-        where: { storage_key: dto.storage_key },
-      });
-      if (sameKey) {
-        // Idempotent retry of the same upload; a key never moves incidents.
-        if (sameKey.incident_id !== incident.id) {
-          throw new ConflictException("Attachment key already in use");
-        }
-        return this.toAttachmentDto(sameKey);
-      }
-      const count = await repository.count({
-        where: { incident_id: incident.id },
-      });
-      if (count >= INCIDENT_LIMITS.MAX_ATTACHMENTS) {
-        throw new ConflictException(
-          `An incident accepts at most ${INCIDENT_LIMITS.MAX_ATTACHMENTS} attachments`,
-        );
-      }
-      const saved = await repository.save(
-        repository.create({
-          incident_id: incident.id,
-          storage_key: dto.storage_key,
-          original_name: dto.original_name.slice(0, 255),
-          mime: dto.mime,
-          size_bytes: dto.size_bytes,
-          uploaded_by: INCIDENT_AUTHOR.TRAVELER,
-        }),
-      );
-      await this.reservationEventService.logEventInTransaction(
+      const saved = await this.saveAttachment(
         manager,
-        incident.reservation_id,
-        "incident_attachment_added",
-        { incident_id: incident.id, attachment_id: saved.id, mime: dto.mime },
+        incident,
+        INCIDENT_AUTHOR.TRAVELER,
+        dto,
       );
       return this.toAttachmentDto(saved);
     });
@@ -322,6 +311,7 @@ export class ReservationIncidentService {
           row,
           INCIDENT_AUTHOR.TRAVELER,
           dto.body,
+          defaultIncidentAudience(INCIDENT_AUTHOR.TRAVELER),
         );
 
         const from = row.status;
@@ -409,7 +399,8 @@ export class ReservationIncidentService {
     const attachment = await this.attachmentRepository.findOne({
       where: { id: attachmentId, incident_id: incident.id },
     });
-    if (!attachment) {
+    // A host upload V4P did not relay does not exist for the traveler.
+    if (!attachment || !isVisibleToTraveler(attachment)) {
       throw new NotFoundException(
         `Attachment with id ${attachmentId} not found`,
       );
@@ -635,6 +626,7 @@ export class ReservationIncidentService {
             incident,
             INCIDENT_AUTHOR.ADMIN,
             note,
+            this.adminAudience(incident, {}),
           );
           noteMessageId = message.id;
         }
@@ -681,6 +673,9 @@ export class ReservationIncidentService {
             ? INCIDENT_MESSAGE_EVENT.RESOLVED
             : INCIDENT_MESSAGE_EVENT.STATUS_NOTE,
           actorName: actor?.name ?? null,
+          // Internal incidents: admin copy only (the notifier skips the rest).
+          visibleToTraveler: !isInternalIncident(outcome.incident),
+          visibleToHost: !isInternalIncident(outcome.incident),
         });
       }
     }
@@ -696,19 +691,23 @@ export class ReservationIncidentService {
   }
 
   /**
-   * Internal (V4P): message shown to the traveler in the incident thread
-   * (any open status). Emails the traveler + admin copy after commit.
+   * Internal (V4P): message of the incident thread (any open status). The
+   * audience is chosen by V4P (visible_to_traveler / visible_to_host, default
+   * both; false/false = internal note). V4P-only incidents always get an
+   * internal note. Emails each side that can read it + admin copy after
+   * commit.
    */
   async addAdminMessage(
     incidentId: number,
-    dto: AddIncidentMessageDto,
+    dto: AddAdminIncidentMessageDto,
     actor: IncidentAdminActor | null = null,
   ): Promise<AdminIncidentDto> {
     const incident = await this.reservationRepository.manager.transaction(
       async manager => {
         const row = await this.lockIncident(manager, incidentId);
         this.assertIncidentOpen(row);
-        if (isHiddenFromTraveler(row)) {
+        const audience = this.adminAudience(row, dto);
+        if (audience.visible_to_traveler && isHiddenFromTraveler(row)) {
           // The chat emails the traveler, who cannot see this incident yet.
           throw new BadRequestException(
             "incident_hidden_from_traveler_use_needs_info",
@@ -719,6 +718,7 @@ export class ReservationIncidentService {
           row,
           INCIDENT_AUTHOR.ADMIN,
           dto.body,
+          audience,
         );
         await this.reservationEventService.logEventInTransaction(
           manager,
@@ -727,6 +727,8 @@ export class ReservationIncidentService {
           {
             incident_id: row.id,
             message_id: message.id,
+            visible_to_traveler: audience.visible_to_traveler,
+            visible_to_host: audience.visible_to_host,
             ...adminActorPayload(actor),
           },
         );
@@ -739,6 +741,8 @@ export class ReservationIncidentService {
       body: incident.message.body,
       event: INCIDENT_MESSAGE_EVENT.MESSAGE,
       actorName: actor?.name ?? null,
+      visibleToTraveler: isVisibleToTraveler(incident.message),
+      visibleToHost: isVisibleToHost(incident.message),
     });
     return this.toAdminDto(
       incident.row,
@@ -746,7 +750,315 @@ export class ReservationIncidentService {
     );
   }
 
+  /**
+   * V4P changes who can read one message (e.g. "Mostrar al viajero" on a
+   * host message). A host message newly shown to the traveler emails the
+   * traveler (best effort). V4P-only incidents refuse any audience
+   * (400 incident_internal); the traveler flag is refused while the incident
+   * is hidden from the traveler.
+   */
+  async setMessageAudience(
+    incidentId: number,
+    messageId: number,
+    dto: UpdateIncidentAudienceDto,
+    actor: IncidentAdminActor | null = null,
+  ): Promise<AdminIncidentDto> {
+    const outcome = await this.reservationRepository.manager.transaction(
+      async manager => {
+        const incident = await this.lockIncident(manager, incidentId);
+        const repository = manager.getRepository(
+          ReservationIncidentMessageEntity,
+        );
+        const message = await repository.findOne({
+          where: { id: messageId, incident_id: incident.id },
+        });
+        if (!message) {
+          throw new NotFoundException(`Message with id ${messageId} not found`);
+        }
+        const before = isVisibleToTraveler(message);
+        this.applyAudience(incident, message, dto);
+        await repository.save(message);
+        await this.reservationEventService.logEventInTransaction(
+          manager,
+          incident.reservation_id,
+          "incident_message_visibility",
+          {
+            incident_id: incident.id,
+            message_id: message.id,
+            visible_to_traveler: isVisibleToTraveler(message),
+            visible_to_host: isVisibleToHost(message),
+            ...adminActorPayload(actor),
+          },
+        );
+        return {
+          incident,
+          message,
+          relayed: !before && isVisibleToTraveler(message),
+        };
+      },
+    );
+    if (
+      outcome.relayed &&
+      outcome.message.author_type === INCIDENT_AUTHOR.HOST &&
+      isOpenIncidentStatus(outcome.incident.status)
+    ) {
+      await this.notifyMessage({
+        incident: outcome.incident,
+        author: INCIDENT_AUTHOR.HOST,
+        body: outcome.message.body,
+        event: INCIDENT_MESSAGE_EVENT.MESSAGE,
+        recipients: [INCIDENT_MESSAGE_EMAIL.TRAVELER],
+        visibleToTraveler: true,
+        visibleToHost: true,
+      });
+    }
+    return this.toAdminDto(
+      outcome.incident,
+      await this.loadChildren(outcome.incident.id),
+    );
+  }
+
+  /** Same as setMessageAudience for one attachment (no email). */
+  async setAttachmentAudience(
+    incidentId: number,
+    attachmentId: number,
+    dto: UpdateIncidentAudienceDto,
+    actor: IncidentAdminActor | null = null,
+  ): Promise<AdminIncidentDto> {
+    const incident = await this.reservationRepository.manager.transaction(
+      async manager => {
+        const row = await this.lockIncident(manager, incidentId);
+        const repository = manager.getRepository(
+          ReservationIncidentAttachmentEntity,
+        );
+        const attachment = await repository.findOne({
+          where: { id: attachmentId, incident_id: row.id },
+        });
+        if (!attachment) {
+          throw new NotFoundException(
+            `Attachment with id ${attachmentId} not found`,
+          );
+        }
+        this.applyAudience(row, attachment, dto);
+        await repository.save(attachment);
+        await this.reservationEventService.logEventInTransaction(
+          manager,
+          row.reservation_id,
+          "incident_attachment_visibility",
+          {
+            incident_id: row.id,
+            attachment_id: attachment.id,
+            visible_to_traveler: isVisibleToTraveler(attachment),
+            visible_to_host: isVisibleToHost(attachment),
+            ...adminActorPayload(actor),
+          },
+        );
+        return row;
+      },
+    );
+    return this.toAdminDto(incident, await this.loadChildren(incident.id));
+  }
+
+  // ------------------------------------------------------------------ host
+
+  /**
+   * Host reply (2026-11-27) in any open status. Never moves the status (only
+   * V4P does; a needs_info stays needs_info: it waits for the traveler).
+   * Saved visible to V4P + host only: V4P moderates and relays it with
+   * "Mostrar al viajero". Emails the admin only (best effort).
+   */
+  async addHostMessage(
+    siteId: number,
+    incidentId: number,
+    dto: AddIncidentMessageDto,
+  ): Promise<ReservationIncidentEntity> {
+    this.assertSiteId(siteId);
+    const { incident, message } =
+      await this.reservationRepository.manager.transaction(async manager => {
+        const row = await this.lockIncident(manager, incidentId);
+        await this.assertHostAccess(manager, row, siteId);
+        this.assertIncidentOpen(row);
+        const saved = await this.saveMessage(
+          manager,
+          row,
+          INCIDENT_AUTHOR.HOST,
+          dto.body,
+          defaultIncidentAudience(INCIDENT_AUTHOR.HOST),
+        );
+        await this.reservationEventService.logEventInTransaction(
+          manager,
+          row.reservation_id,
+          "incident_message_host",
+          { incident_id: row.id, message_id: saved.id, site_id: siteId },
+        );
+        return { incident: row, message: saved };
+      });
+    await this.notifyMessage({
+      incident,
+      author: INCIDENT_AUTHOR.HOST,
+      body: message.body,
+      event: INCIDENT_MESSAGE_EVENT.MESSAGE,
+      recipients: [INCIDENT_MESSAGE_EMAIL.ADMIN],
+      visibleToTraveler: false,
+      visibleToHost: true,
+    });
+    return incident;
+  }
+
+  /** Metadata of a file the host proxy stored (host uploads: V4P + host only). */
+  async addHostAttachment(
+    siteId: number,
+    incidentId: number,
+    dto: AddIncidentAttachmentDto,
+  ): Promise<TravelerIncidentAttachmentDto> {
+    this.assertSiteId(siteId);
+    return this.reservationRepository.manager.transaction(async manager => {
+      const incident = await this.lockIncident(manager, incidentId);
+      await this.assertHostAccess(manager, incident, siteId);
+      this.assertIncidentOpen(incident);
+      const saved = await this.saveAttachment(
+        manager,
+        incident,
+        INCIDENT_AUTHOR.HOST,
+        dto,
+      );
+      return this.toAttachmentDto(saved);
+    });
+  }
+
   // --------------------------------------------------------------- helpers
+
+  /**
+   * Audience of a V4P message: V4P-only incidents -> internal note (both
+   * false); otherwise the requested flags, default both true.
+   */
+  private adminAudience(
+    incident: ReservationIncidentEntity,
+    requested: Partial<IncidentAudience>,
+  ): IncidentAudience {
+    if (isInternalIncident(incident)) {
+      return { visible_to_traveler: false, visible_to_host: false };
+    }
+    return {
+      visible_to_traveler: requested.visible_to_traveler ?? true,
+      visible_to_host: requested.visible_to_host ?? true,
+    };
+  }
+
+  private applyAudience(
+    incident: ReservationIncidentEntity,
+    row: IncidentAudience,
+    dto: UpdateIncidentAudienceDto,
+  ): void {
+    const wantsVisible =
+      dto.visible_to_traveler === true || dto.visible_to_host === true;
+    if (wantsVisible && isInternalIncident(incident)) {
+      throw new BadRequestException({
+        statusCode: HttpStatus.BAD_REQUEST,
+        code: INCIDENT_ERROR.INCIDENT_INTERNAL,
+        message: "Internal incidents are visible to V4P only",
+      });
+    }
+    if (dto.visible_to_traveler === true && isHiddenFromTraveler(incident)) {
+      throw new BadRequestException(
+        "incident_hidden_from_traveler_use_needs_info",
+      );
+    }
+    if (dto.visible_to_traveler !== undefined) {
+      row.visible_to_traveler = dto.visible_to_traveler;
+    }
+    if (dto.visible_to_host !== undefined) {
+      row.visible_to_host = dto.visible_to_host;
+    }
+  }
+
+  private async saveAttachment(
+    manager: EntityManager,
+    incident: ReservationIncidentEntity,
+    author: IncidentAuthor,
+    dto: AddIncidentAttachmentDto,
+  ): Promise<ReservationIncidentAttachmentEntity> {
+    const repository = manager.getRepository(
+      ReservationIncidentAttachmentEntity,
+    );
+    const sameKey = await repository.findOne({
+      where: { storage_key: dto.storage_key },
+    });
+    if (sameKey) {
+      // Idempotent retry of the same upload; a key never moves incidents
+      // nor changes side.
+      if (
+        sameKey.incident_id !== incident.id ||
+        sameKey.uploaded_by !== author
+      ) {
+        throw new ConflictException("Attachment key already in use");
+      }
+      return sameKey;
+    }
+    // Per uploader side: the host can never use up the traveler's quota.
+    const count = await repository.count({
+      where: { incident_id: incident.id, uploaded_by: author },
+    });
+    if (count >= INCIDENT_LIMITS.MAX_ATTACHMENTS) {
+      throw new ConflictException(
+        `An incident accepts at most ${INCIDENT_LIMITS.MAX_ATTACHMENTS} attachments`,
+      );
+    }
+    const saved = await repository.save(
+      repository.create({
+        incident_id: incident.id,
+        storage_key: dto.storage_key,
+        original_name: dto.original_name.slice(0, 255),
+        mime: dto.mime,
+        size_bytes: dto.size_bytes,
+        uploaded_by: author,
+        ...defaultIncidentAudience(author),
+      }),
+    );
+    await this.reservationEventService.logEventInTransaction(
+      manager,
+      incident.reservation_id,
+      "incident_attachment_added",
+      {
+        incident_id: incident.id,
+        attachment_id: saved.id,
+        mime: dto.mime,
+        ...(author === INCIDENT_AUTHOR.TRAVELER ? {} : { uploaded_by: author }),
+      },
+    );
+    return saved;
+  }
+
+  /**
+   * Host ownership: the incident's reservation belongs to the session site
+   * (403 otherwise); V4P-only incidents do not exist for the host (404).
+   */
+  private async assertHostAccess(
+    manager: EntityManager,
+    incident: ReservationIncidentEntity,
+    siteId: number,
+  ): Promise<void> {
+    const reservation = await manager
+      .getRepository(ReservationEntity)
+      .findOne({ where: { id: incident.reservation_id } });
+    if (!reservation) {
+      throw new NotFoundException(
+        `Reservation with id ${incident.reservation_id} not found`,
+      );
+    }
+    if (reservation.site_id !== siteId) {
+      throw new ForbiddenException("Incident access denied");
+    }
+    if (isHiddenFromHost(incident)) {
+      throw new NotFoundException(`Incident with id ${incident.id} not found`);
+    }
+  }
+
+  private assertSiteId(siteId: number): void {
+    if (!Number.isInteger(siteId) || siteId < 1) {
+      throw new BadRequestException("Invalid site_id");
+    }
+  }
 
   /**
    * D7: held -> blocked through the payout state machine. null payout (never
@@ -860,10 +1172,12 @@ export class ReservationIncidentService {
     incident: ReservationIncidentEntity,
     author: IncidentAuthor,
     body: string,
+    audience: IncidentAudience,
   ): Promise<ReservationIncidentMessageEntity> {
     const repository = manager.getRepository(ReservationIncidentMessageEntity);
+    // Per author side: one party can never fill the thread for the others.
     const count = await repository.count({
-      where: { incident_id: incident.id },
+      where: { incident_id: incident.id, author_type: author },
     });
     if (count >= INCIDENT_LIMITS.MAX_MESSAGES_PER_INCIDENT) {
       throw new HttpException(
@@ -876,6 +1190,8 @@ export class ReservationIncidentService {
         incident_id: incident.id,
         author_type: author,
         body: body.slice(0, INCIDENT_LIMITS.MESSAGE_MAX),
+        visible_to_traveler: audience.visible_to_traveler,
+        visible_to_host: audience.visible_to_host,
       }),
     );
   }
@@ -1020,7 +1336,31 @@ export class ReservationIncidentService {
     };
   }
 
+  /**
+   * Traveler view: only the messages / attachments V4P made visible to the
+   * traveler (host rows stay out until "Mostrar al viajero").
+   */
   private toTravelerDto(
+    incident: ReservationIncidentEntity,
+    children: IncidentChildren,
+  ): TravelerIncidentDto {
+    const visible: IncidentChildren = {
+      messages: children.messages.filter(row => isVisibleToTraveler(row)),
+      attachments: children.attachments.filter(row => isVisibleToTraveler(row)),
+    };
+    const ownUploads = children.attachments.filter(
+      row => row.uploaded_by === INCIDENT_AUTHOR.TRAVELER,
+    ).length;
+    return {
+      ...this.toBaseDto(incident, visible),
+      can_attach:
+        isOpenIncidentStatus(incident.status) &&
+        ownUploads < INCIDENT_LIMITS.MAX_ATTACHMENTS,
+    };
+  }
+
+  /** Unfiltered (V4P) view of the incident and its children. */
+  private toBaseDto(
     incident: ReservationIncidentEntity,
     children: IncidentChildren,
   ): TravelerIncidentDto {
@@ -1050,7 +1390,7 @@ export class ReservationIncidentService {
     children: IncidentChildren,
   ): AdminIncidentDto {
     return {
-      ...this.toTravelerDto(incident, children),
+      ...this.toBaseDto(incident, children),
       user_id: incident.user_id,
       dispute_id: incident.dispute_id ?? null,
     };

@@ -54,6 +54,13 @@ export class ReservationIncidentEntity {
   @Column({ type: "boolean", default: false })
   blocks_payout!: boolean;
 
+  /**
+   * V4P-only incident (2026-11-27): provider (Nuitee) system incidents.
+   * Hidden from the traveler and the host; listed in admino only.
+   */
+  @Column({ type: "boolean", default: false })
+  is_internal!: boolean;
+
   @Column({ type: "text", nullable: true })
   resolution_note!: string | null;
 

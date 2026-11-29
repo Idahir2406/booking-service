@@ -16,6 +16,7 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { EntityManager, In, Repository } from "typeorm";
@@ -29,10 +30,15 @@ import {
 
 import { RoomEntity } from "@/contexts/rooms/entities/room.entity";
 import { RoomsService } from "@/contexts/rooms/services/rooms.service";
+import { mergeHostEditedFields } from "@/contexts/providers/domain/provider-room-import";
 import { SiteUnitEntity } from "@/contexts/site-unit/entities/site-unit.entity";
 
 import { SiteSettingsEntity } from "../entities/site-settings.entity";
 import { roomMaxPetsFor } from "../utils/dog-policy.utils";
+import {
+  PROVIDER_UNIT_EDITABLE_FIELDS,
+  providerUnitBody,
+} from "../utils/provider-managed.utils";
 import {
   buildCopyNames,
   computeLegacyDerivedColumns,
@@ -40,6 +46,7 @@ import {
   parseUnitInput,
   summarizeUnits,
 } from "../utils/site-units.utils";
+import { ProviderManagedSiteService } from "./provider-managed-site.service";
 import { SiteBookingSettingsWizardService } from "./site-booking-settings-wizard.service";
 import { SiteWizardService } from "./site-wizard.service";
 
@@ -98,6 +105,8 @@ export class SiteUnitsWizardService {
     private readonly siteUnitsRepository: Repository<SiteUnitEntity>,
     @InjectRepository(SiteSettingsEntity)
     private readonly siteSettingsRepository: Repository<SiteSettingsEntity>,
+    @Optional()
+    private readonly providerManagedSites?: ProviderManagedSiteService,
   ) {}
 
   async list(siteId: number): Promise<WizardUnitsPayload> {
@@ -155,7 +164,10 @@ export class SiteUnitsWizardService {
     body: unknown,
   ): Promise<WizardUnitsPayload> {
     await this.assertSiteExists(siteId);
-    await this.roomsService.findOneForSite(roomId, siteId);
+    const room = await this.roomsService.findOneForSite(roomId, siteId);
+    if (await this.providerManagedSites?.isProviderSite(siteId)) {
+      return this.updateProviderUnit(siteId, room, body);
+    }
     const input = unwrap(parseUnitInput(body));
     await this.assertSiteUnitAllowed(siteId, input.site_unit_id);
 
@@ -170,6 +182,54 @@ export class SiteUnitsWizardService {
         },
         manager,
       );
+      await this.syncLegacyDerivedColumns(manager, siteId);
+    });
+
+    return this.buildPayload(siteId);
+  }
+
+  /**
+   * Provider profile: only PROVIDER_UNIT_EDITABLE_FIELDS change (others are
+   * ignored); every field sent is recorded in host_edited_fields so the
+   * weekly provider sync never overwrites it.
+   */
+  private async updateProviderUnit(
+    siteId: number,
+    room: RoomEntity,
+    body: unknown,
+  ): Promise<WizardUnitsPayload> {
+    const current = this.toWizardUnit(room, undefined);
+    const { merged, fields } = providerUnitBody(body, current);
+    const input = unwrap(parseUnitInput(merged));
+    const sent = new Set<string>(fields);
+
+    await this.legacyDb.transaction(async manager => {
+      await this.lockSite(manager, siteId);
+      await this.roomsService.update(
+        room.id,
+        {
+          ...(sent.has("name") ? { name: input.name } : {}),
+          ...(sent.has("description")
+            ? { description: input.description }
+            : {}),
+          ...(sent.has("price_per_night")
+            ? { price_per_night: input.price_per_night }
+            : {}),
+          ...(sent.has("board_options")
+            ? { board_options: toBoardOptionDtos(input.board_options) }
+            : {}),
+          ...(sent.has("extras") ? { extras: toExtraDtos(input.extras) } : {}),
+        },
+        manager,
+      );
+      if (fields.length > 0) {
+        await manager.update(RoomEntity, room.id, {
+          host_edited_fields: mergeHostEditedFields(
+            room.host_edited_fields,
+            fields,
+          ),
+        });
+      }
       await this.syncLegacyDerivedColumns(manager, siteId);
     });
 
@@ -382,6 +442,26 @@ export class SiteUnitsWizardService {
         price: Number(extra.price),
         is_active: extra.is_active,
       })),
+      ...this.providerUnitFields(room),
+    };
+  }
+
+  private providerUnitFields(room: RoomEntity): Partial<WizardUnit> {
+    if (!room.provider_room_id) {
+      return {};
+    }
+    const json = room.provider_room_json ?? null;
+    return {
+      provider_managed: true,
+      editable_fields: [...PROVIDER_UNIT_EDITABLE_FIELDS],
+      provider_room: {
+        max_adults: json?.max_adults ?? null,
+        max_children: json?.max_children ?? null,
+        bed_types: json?.bed_types ?? [],
+        size: json?.size ?? null,
+        amenities: json?.amenities ?? [],
+        photo_urls: json?.photo_urls ?? [],
+      },
     };
   }
 }

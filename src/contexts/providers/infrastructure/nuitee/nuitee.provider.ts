@@ -8,6 +8,7 @@ import {
   type PrebookResult,
   PROVIDER_NAME,
   type ProviderBookInput,
+  type ProviderFacility,
   type ProviderHotel,
   type ProviderHotelRates,
   type ProviderHotelSearchQuery,
@@ -20,6 +21,7 @@ import {
   mapBookingListResponse,
   mapBookingResponse,
   mapCancelResponse,
+  mapFacilitiesResponse,
   mapHotelResponse,
   mapHotelSearchResponse,
   mapPrebookResponse,
@@ -52,12 +54,33 @@ export class NuiteeProvider implements AccommodationProvider {
           query: {
             countryCode: query.countryCode,
             cityName: query.cityName,
+            hotelName: query.hotelName,
             latitude: query.latitude,
             longitude: query.longitude,
             radius: query.radius,
             limit: query.limit,
             offset: query.offset,
+            facilityIds:
+              query.facilityIds && query.facilityIds.length > 0
+                ? query.facilityIds.join(",")
+                : undefined,
+            strictFacilitiesFiltering:
+              query.facilityIds && query.facilityIds.length > 0
+                ? query.strictFacilitiesFiltering
+                : undefined,
           },
+        }),
+      ),
+    );
+  }
+
+  listFacilities(): Promise<ProviderFacility[]> {
+    return this.call("listFacilities", async () =>
+      mapFacilitiesResponse(
+        await this.client.request({
+          api: NUITEE_API.DATA,
+          method: "GET",
+          path: "/data/facilities",
         }),
       ),
     );
@@ -98,6 +121,8 @@ export class NuiteeProvider implements AccommodationProvider {
             })),
             // Always the NET rate: the V4P markup is applied on our side.
             margin: 0,
+            // Ask LiteAPI to tie each rate to its content room (mappedRoomId).
+            roomMapping: query.roomMapping ?? true,
             timeout: query.timeoutSeconds ?? DEFAULT_RATES_PROVIDER_TIMEOUT_S,
           },
         }),

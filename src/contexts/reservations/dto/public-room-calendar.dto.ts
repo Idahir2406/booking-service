@@ -22,6 +22,8 @@ export interface PublicOccupiedRange {
 
 export interface PublicRoomCalendarDto {
   room_id: number;
+  /** 'live' = provider room: no day rows, availability checked live. */
+  availability_mode: "calendar" | "live";
   availability: PublicAvailabilityDay[];
   blocks: PublicBlockRange[];
   reservations: PublicOccupiedRange[];

@@ -42,6 +42,8 @@ const payload = (
   actor_name: null,
   panel_url: "https://web.test/mi-perfil-textos?selTab=tv_incidencias&inc=5",
   admin_url: "https://web.test/admino/php/admIncidencia.php?id=5",
+  host_email: "",
+  host_panel_url: "https://web.test/mi-perfil-textos?selTab=tabinc&inc=5",
   ...overrides,
 });
 

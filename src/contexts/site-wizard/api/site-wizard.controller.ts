@@ -40,6 +40,8 @@ import {
 } from "@/contexts/site-history/utils/site-change.util";
 
 import { UpdateSitePropertyDto } from "../dto/update-site-property.dto";
+import { ProviderManagedGuard } from "../guards/provider-managed.guard";
+import { ProviderManagedSiteService } from "../services/provider-managed-site.service";
 import { SiteBookingSettingsWizardService } from "../services/site-booking-settings-wizard.service";
 import { SiteContentWizardService } from "../services/site-content-wizard.service";
 import { SiteDogPolicyWizardService } from "../services/site-dog-policy-wizard.service";
@@ -51,6 +53,10 @@ import {
   parseOptionalUserId,
   parsePublishInput,
 } from "../utils/site-review.utils";
+import {
+  lockProviderPropertyFields,
+  stripServicePrices,
+} from "../utils/provider-managed.utils";
 import {
   auditableBookingSettings,
   auditableContent,
@@ -79,6 +85,7 @@ export class SiteWizardController {
     private readonly siteBookingSettingsWizardService: SiteBookingSettingsWizardService,
     private readonly siteReviewWizardService: SiteReviewWizardService,
     private readonly siteAuditService: SiteAuditService,
+    private readonly providerManagedSites: ProviderManagedSiteService,
   ) {}
 
   /** Host of the site, or the admin when admino sends x-actor-* headers. */
@@ -123,11 +130,18 @@ export class SiteWizardController {
   }
 
   @Put(":siteId/property")
-  updateProperty(
+  async updateProperty(
     @Param("siteId", ParseIntPipe) siteId: number,
-    @Body() dto: UpdateSitePropertyDto,
+    @Body() body: UpdateSitePropertyDto,
     @Headers() headers: RequestHeaders,
   ): Promise<SiteWizardState> {
+    // Provider profiles keep the imported name/location and login email.
+    const dto = (await this.providerManagedSites.isProviderSite(siteId))
+      ? lockProviderPropertyFields(
+          body,
+          (await this.siteWizardService.getState(siteId)).property,
+        )
+      : body;
     return this.track(
       siteId,
       headers,
@@ -160,6 +174,7 @@ export class SiteWizardController {
   }
 
   @Post(":siteId/units")
+  @UseGuards(ProviderManagedGuard)
   async createUnits(
     @Param("siteId", ParseIntPipe) siteId: number,
     @Body() body: unknown,
@@ -217,6 +232,7 @@ export class SiteWizardController {
   }
 
   @Delete(":siteId/units/:roomId")
+  @UseGuards(ProviderManagedGuard)
   async removeUnit(
     @Param("siteId", ParseIntPipe) siteId: number,
     @Param("roomId", ParseIntPipe) roomId: number,
@@ -360,18 +376,22 @@ export class SiteWizardController {
   }
 
   @Put(":siteId/services")
-  updateServices(
+  async updateServices(
     @Param("siteId", ParseIntPipe) siteId: number,
     @Body() body: unknown,
     @Headers() headers: RequestHeaders,
   ): Promise<WizardServicesPayload> {
+    // Provider profiles: services yes, prices no (stripped, not rejected).
+    const input = (await this.providerManagedSites.isProviderSite(siteId))
+      ? stripServicePrices(body)
+      : body;
     return this.track(
       siteId,
       headers,
       SITE_AUDIT_ACTION.SERVICES_UPDATED,
       async () =>
         auditableServices(await this.siteServicesWizardService.get(siteId)),
-      () => this.siteServicesWizardService.update(siteId, body),
+      () => this.siteServicesWizardService.update(siteId, input),
     );
   }
 
@@ -426,6 +446,7 @@ export class SiteWizardController {
   }
 
   @Put(":siteId/booking-settings")
+  @UseGuards(ProviderManagedGuard)
   updateBookingSettings(
     @Param("siteId", ParseIntPipe) siteId: number,
     @Body() body: unknown,
@@ -444,6 +465,7 @@ export class SiteWizardController {
   }
 
   @Post(":siteId/booking-settings/confirm")
+  @UseGuards(ProviderManagedGuard)
   @HttpCode(HttpStatus.OK)
   confirmBookingSettings(
     @Param("siteId", ParseIntPipe) siteId: number,
@@ -465,6 +487,7 @@ export class SiteWizardController {
   }
 
   @Post(":siteId/publish")
+  @UseGuards(ProviderManagedGuard)
   @HttpCode(HttpStatus.OK)
   async publish(
     @Param("siteId", ParseIntPipe) siteId: number,

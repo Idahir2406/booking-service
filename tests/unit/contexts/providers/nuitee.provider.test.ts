@@ -234,6 +234,7 @@ describe("NuiteeProvider", () => {
       guestNationality: "ES",
       occupancies: [{ adults: 2, children: [5] }],
       margin: 0,
+      roomMapping: true,
       timeout: 6,
     });
   });
@@ -283,6 +284,61 @@ describe("NuiteeProvider", () => {
         guests: [],
       }),
     ).rejects.toBeInstanceOf(ProviderDuplicateReferenceError);
+  });
+
+  it("searchHotels sends facilityIds joined by ',' and strictFacilitiesFiltering", async () => {
+    const fetchMock = fakeFetch(() =>
+      jsonResponse(200, { data: [{ id: "h1", name: "A", facilityIds: [4] }] }),
+    );
+    const provider = new NuiteeProvider(new NuiteeClient(CONFIG, fetchMock));
+    const result = await provider.searchHotels({
+      countryCode: "ES",
+      cityName: "Madrid",
+      limit: 25,
+      offset: 0,
+      facilityIds: [4, 211],
+      strictFacilitiesFiltering: false,
+    });
+    expect(result.hotels[0]?.facilityIds).toEqual([4]);
+    const url = new URL(String(fetchMock.mock.calls[0][0]));
+    expect(url.pathname).toBe("/v3.0/data/hotels");
+    expect(url.searchParams.get("facilityIds")).toBe("4,211");
+    expect(url.searchParams.get("strictFacilitiesFiltering")).toBe("false");
+  });
+
+  it("searchHotels without facilityIds sends no facility params", async () => {
+    const fetchMock = fakeFetch(() => jsonResponse(200, { data: [] }));
+    const provider = new NuiteeProvider(new NuiteeClient(CONFIG, fetchMock));
+    await provider.searchHotels({
+      countryCode: "ES",
+      cityName: "Madrid",
+      facilityIds: [],
+      strictFacilitiesFiltering: true,
+    });
+    const url = new URL(String(fetchMock.mock.calls[0][0]));
+    expect(url.searchParams.has("facilityIds")).toBe(false);
+    expect(url.searchParams.has("strictFacilitiesFiltering")).toBe(false);
+  });
+
+  it("listFacilities uses GET /data/facilities and wraps failures", async () => {
+    const fetchMock = fakeFetch(
+      () =>
+        jsonResponse(200, {
+          data: [{ facility_id: 4, facility: "Pets allowed" }],
+        }),
+      () => jsonResponse(404, { error: { code: 404, message: "nope" } }),
+    );
+    const provider = new NuiteeProvider(new NuiteeClient(CONFIG, fetchMock));
+    await expect(provider.listFacilities()).resolves.toEqual([
+      { id: 4, name: "Pets allowed" },
+    ]);
+    expect(String(fetchMock.mock.calls[0][0])).toBe(
+      "https://api.example.test/v3.0/data/facilities",
+    );
+    expect(fetchMock.mock.calls[0][1]?.method).toBe("GET");
+    await expect(provider.listFacilities()).rejects.toBeInstanceOf(
+      ProviderError,
+    );
   });
 
   it("cancel uses PUT /bookings/{id}", async () => {

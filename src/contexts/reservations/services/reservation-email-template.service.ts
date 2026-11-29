@@ -49,6 +49,41 @@ const STRIPE_CHECK_HINT =
 const TRAVELER_REPLY_HINT =
   "Para responder, escribe en la conversación de la incidencia desde tu panel (no respondas a este email).";
 
+const HOST_REPLY_HINT =
+  "Para responder, escribe en la pestaña Incidencias de tu panel (no respondas a este email). Viajes 4 Patas revisa tus mensajes antes de mostrarlos al viajero.";
+
+/** Who reads one incident email (recipient side). */
+const INCIDENT_EMAIL_SIDE = {
+  ADMIN: "admin",
+  TRAVELER: "traveler",
+  HOST: "host",
+} as const;
+
+type IncidentEmailSide =
+  (typeof INCIDENT_EMAIL_SIDE)[keyof typeof INCIDENT_EMAIL_SIDE];
+
+interface IncidentEmailCopy {
+  subject: string;
+  intro: string;
+  bodyTitle: string;
+}
+
+/** Who reads a V4P message, for the admin copy ("enviado al viajero"...). */
+function adminAudienceText(payload: IncidentMessageEmailPayload): string {
+  const traveler = payload.visible_to_traveler !== false;
+  const host = payload.visible_to_host !== false;
+  if (traveler && host) {
+    return "al viajero y al alojamiento";
+  }
+  if (traveler) {
+    return "solo al viajero";
+  }
+  if (host) {
+    return "solo al alojamiento";
+  }
+  return "";
+}
+
 interface ReservationBlock {
   resCode: string;
   totalFmt: string;
@@ -762,8 +797,25 @@ export class ReservationEmailTemplateService {
     const refs = `${incCode} (${resCode})`;
     const fromTraveler = payload.author === INCIDENT_AUTHOR.TRAVELER;
     const forAdmin = emailType === INCIDENT_MESSAGE_EMAIL.ADMIN;
-    const to = (forAdmin ? payload.admin_email : payload.traveler_email).trim();
-    const roleLabel = forAdmin ? "admin" : "huésped";
+    const forHost =
+      emailType === INCIDENT_MESSAGE_EMAIL.HOST ||
+      emailType === INCIDENT_MESSAGE_EMAIL.HOST_OPENED;
+    let side: IncidentEmailSide = INCIDENT_EMAIL_SIDE.TRAVELER;
+    if (forAdmin) {
+      side = INCIDENT_EMAIL_SIDE.ADMIN;
+    } else if (forHost) {
+      side = INCIDENT_EMAIL_SIDE.HOST;
+    }
+    let to = payload.traveler_email;
+    let roleLabel = "huésped";
+    if (side === INCIDENT_EMAIL_SIDE.ADMIN) {
+      to = payload.admin_email;
+      roleLabel = "admin";
+    } else if (side === INCIDENT_EMAIL_SIDE.HOST) {
+      to = payload.host_email;
+      roleLabel = "anfitrión";
+    }
+    to = to.trim();
     if (to === "") {
       this.logger.warn(
         `Email ${emailType} skipped for incident ${incCode}: missing recipient (${roleLabel})`,
@@ -771,16 +823,32 @@ export class ReservationEmailTemplateService {
       return null;
     }
 
-    const { subject, intro, bodyTitle } = this.incidentCopy(
-      forAdmin,
-      fromTraveler,
-      payload.event,
-      refs,
-    );
-    const link = forAdmin ? payload.admin_url : payload.panel_url;
-    const linkLabel = forAdmin
-      ? "Abrir la incidencia en el backoffice"
-      : "Ver la conversación en tu panel";
+    let copy: IncidentEmailCopy;
+    if (side === INCIDENT_EMAIL_SIDE.ADMIN) {
+      copy = this.incidentAdminCopy(payload, refs);
+    } else if (side === INCIDENT_EMAIL_SIDE.HOST) {
+      copy = this.incidentHostCopy(payload, refs);
+    } else {
+      copy = this.incidentCopy(
+        false,
+        fromTraveler,
+        payload.event,
+        refs,
+        payload,
+      );
+    }
+    const { subject, intro, bodyTitle } = copy;
+    let link = payload.panel_url;
+    let linkLabel = "Ver la conversación en tu panel";
+    if (side === INCIDENT_EMAIL_SIDE.ADMIN) {
+      link = payload.admin_url;
+      linkLabel = "Abrir la incidencia en el backoffice";
+    } else if (side === INCIDENT_EMAIL_SIDE.HOST) {
+      link = payload.host_panel_url;
+      linkLabel = "Ver la incidencia en tu panel de alojamiento";
+    }
+    const replyHint =
+      side === INCIDENT_EMAIL_SIDE.HOST ? HOST_REPLY_HINT : TRAVELER_REPLY_HINT;
     const siteLabel = [payload.site_name, payload.site_town]
       .filter((part): part is string => !!part && part.trim() !== "")
       .join(" · ");
@@ -832,7 +900,7 @@ export class ReservationEmailTemplateService {
       html += `<p><a href="${this.escapeHtml(link)}">${this.escapeHtml(linkLabel)}</a></p>`;
     }
     if (!forAdmin) {
-      html += `<p>${this.escapeHtml(TRAVELER_REPLY_HINT)}</p>`;
+      html += `<p>${this.escapeHtml(replyHint)}</p>`;
     }
 
     let text = `${intro}\n\n`;
@@ -842,9 +910,84 @@ export class ReservationEmailTemplateService {
       text += `${linkLabel}: ${link}\n`;
     }
     if (!forAdmin) {
-      text += `\n${TRAVELER_REPLY_HINT}\n`;
+      text += `\n${replyHint}\n`;
     }
     return { to, subject, html, text, roleLabel };
+  }
+
+  /** Admin copy: who wrote it and, for V4P messages, who receives it. */
+  private incidentAdminCopy(
+    payload: IncidentMessageEmailPayload,
+    refs: string,
+  ): IncidentEmailCopy {
+    if (payload.author === INCIDENT_AUTHOR.HOST) {
+      return {
+        subject: `Nuevo mensaje del alojamiento en la incidencia ${refs}`,
+        intro:
+          "El alojamiento ha escrito en la incidencia. El viajero NO lo ve hasta que lo muestres desde el backoffice («Mostrar al viajero»).",
+        bodyTitle: "Mensaje del alojamiento",
+      };
+    }
+    if (payload.author !== INCIDENT_AUTHOR.TRAVELER) {
+      const audience = adminAudienceText(payload);
+      if (audience === "") {
+        return {
+          subject: `Nota interna en la incidencia ${refs}`,
+          intro:
+            "Se ha guardado una nota interna (no la ve ni el viajero ni el alojamiento).",
+          bodyTitle: "Nota interna",
+        };
+      }
+      if (payload.event !== INCIDENT_MESSAGE_EVENT.RESOLVED) {
+        return {
+          subject: `Copia: respuesta enviada en la incidencia ${refs}`,
+          intro: `Se ha enviado este mensaje ${audience} (copia para el equipo V4P).`,
+          bodyTitle: "Mensaje enviado",
+        };
+      }
+    }
+    return this.incidentCopy(
+      true,
+      payload.author === INCIDENT_AUTHOR.TRAVELER,
+      payload.event,
+      refs,
+      payload,
+    );
+  }
+
+  /** Host side: a new incident on its reservation, or a message it can read. */
+  private incidentHostCopy(
+    payload: IncidentMessageEmailPayload,
+    refs: string,
+  ): IncidentEmailCopy {
+    if (payload.event === INCIDENT_MESSAGE_EVENT.OPENED) {
+      return {
+        subject: `Un huésped ha abierto una incidencia ${refs}`,
+        intro:
+          "Un huésped ha comunicado una incidencia sobre su reserva en tu alojamiento. Viajes 4 Patas la está gestionando; puedes leerla y responder desde la pestaña Incidencias de tu panel.",
+        bodyTitle: "Lo que nos ha contado el huésped",
+      };
+    }
+    if (payload.author === INCIDENT_AUTHOR.TRAVELER) {
+      return {
+        subject: `Nuevo mensaje del huésped en la incidencia ${refs}`,
+        intro: "El huésped ha escrito en la incidencia de su reserva.",
+        bodyTitle: "Mensaje del huésped",
+      };
+    }
+    if (payload.event === INCIDENT_MESSAGE_EVENT.RESOLVED) {
+      return {
+        subject: `Incidencia resuelta ${refs}`,
+        intro:
+          "Viajes 4 Patas ha resuelto la incidencia. Esta es la nota de resolución.",
+        bodyTitle: "Resolución",
+      };
+    }
+    return {
+      subject: `Nuevo mensaje de Viajes 4 Patas en la incidencia ${refs}`,
+      intro: "El equipo de Viajes 4 Patas ha escrito en la incidencia.",
+      bodyTitle: "Mensaje del equipo",
+    };
   }
 
   private incidentCopy(
@@ -852,7 +995,16 @@ export class ReservationEmailTemplateService {
     fromTraveler: boolean,
     event: IncidentMessageEvent,
     refs: string,
-  ): { subject: string; intro: string; bodyTitle: string } {
+    payload?: IncidentMessageEmailPayload,
+  ): IncidentEmailCopy {
+    if (!forAdmin && payload?.author === INCIDENT_AUTHOR.HOST) {
+      return {
+        subject: `Nuevo mensaje del alojamiento en tu incidencia ${refs}`,
+        intro:
+          "El alojamiento ha respondido en tu incidencia (mensaje revisado por el equipo de viajes4patas).",
+        bodyTitle: "Mensaje del alojamiento",
+      };
+    }
     if (forAdmin) {
       if (fromTraveler) {
         return {

@@ -35,7 +35,8 @@ export function providerIncidentTag(
  * System incidents for V4P (admIncidencias) about provider reservations:
  * hotel cancellations and reconciliation mismatches. Uses the existing
  * `other` type (no enum migration, no payout effect: there is no host payout
- * for provider stays) with status in_review.
+ * for provider stays) with status in_review. is_internal = true: the
+ * incident is for V4P only (hidden from the traveler and the host).
  */
 @Injectable()
 export class ProviderIncidentService {
@@ -72,6 +73,8 @@ export class ProviderIncidentService {
         description: `${tag} ${input.description}`,
         dispute_id: null,
         blocks_payout: false,
+        // V4P-only (2026-11-27): never in the traveler inbox nor the host tab.
+        is_internal: true,
         resolution_note: null,
         resolved_at: null,
       }),

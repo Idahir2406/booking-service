@@ -72,6 +72,27 @@ export interface WizardUnit {
   sort_order: number;
   board_options: WizardUnitBoardOption[];
   extras: WizardUnitExtra[];
+  /** Room imported from an external provider (Nuitee). */
+  provider_managed?: boolean;
+  /** Fields the host may PATCH (provider rooms only). */
+  editable_fields?: string[];
+  /** Read-only provider data (provider rooms only). */
+  provider_room?: WizardProviderRoom | null;
+}
+
+export interface WizardProviderRoomBed {
+  quantity: number | null;
+  bed_type: string | null;
+  bed_size: string | null;
+}
+
+export interface WizardProviderRoom {
+  max_adults: number | null;
+  max_children: number | null;
+  bed_types: WizardProviderRoomBed[];
+  size: string | null;
+  amenities: string[];
+  photo_urls: string[];
 }
 
 export interface WizardUnitsSummary {

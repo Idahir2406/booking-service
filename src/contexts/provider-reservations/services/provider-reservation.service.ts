@@ -16,6 +16,7 @@ import type {
 } from "../domain/provider-reservation.types";
 import type {
   ProviderCheckoutDto,
+  ProviderLiveCheckDto,
   ProviderQuoteDto,
   ProviderRatesQueryDto,
 } from "../dto/provider-reservations.dto";
@@ -26,6 +27,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
   ServiceUnavailableException,
   UnprocessableEntityException,
 } from "@nestjs/common";
@@ -53,7 +55,17 @@ import {
   PROVIDER_PROPERTY_STATUS,
   ProviderPropertyEntity,
 } from "../../providers/entities/provider-property.entity";
+import { providerBoardCodeFor } from "../../providers/domain/provider-room-match";
 import { AccommodationProviderRegistry } from "../../providers/services/accommodation-provider.registry";
+import {
+  PROVIDER_LIVE_REASON,
+  type ProviderLiveCancellation,
+  ProviderRoomRatesService,
+  resolveChildrenAges,
+  toLiveCancellation,
+} from "../../providers/services/provider-room-rates.service";
+import { RoomBoardOptionEntity } from "../../rooms/entities/room-board-option.entity";
+import { RoomEntity } from "../../rooms/entities/room.entity";
 import { ReservationEntity } from "../../reservations/entities/reservation.entity";
 import {
   calcNightsUtc,
@@ -147,6 +159,20 @@ export interface ProviderQuoteResponse {
   expires_at: string | null;
 }
 
+export interface ProviderLiveCheckData {
+  available: boolean;
+  board_name: string | null;
+  refundable: boolean;
+  cancellation: ProviderLiveCancellation[];
+  provider_net_cents: number | null;
+  /** Why not available (PROVIDER_LIVE_REASON), null when available. */
+  reason: string | null;
+}
+
+export interface ProviderLiveCheckResponse {
+  data: ProviderLiveCheckData;
+}
+
 export interface ProviderCheckoutResponse {
   reservation_id: number;
   checkout_url: string | null;
@@ -223,7 +249,69 @@ export class ProviderReservationService {
     private readonly economics: ReservationEconomicsService,
     private readonly stripeService: StripeService,
     private readonly mysqlService: MysqlService,
+    @Optional() private readonly roomRates?: ProviderRoomRatesService,
   ) {}
+
+  // -------------------------------------------------------------- live-check
+
+  async liveCheck(dto: ProviderLiveCheckDto): Promise<ProviderLiveCheckResponse> {
+    const unavailable = (reason: string): ProviderLiveCheckResponse => ({
+      data: {
+        available: false,
+        board_name: null,
+        refundable: false,
+        cancellation: [],
+        provider_net_cents: null,
+        reason,
+      },
+    });
+    const { checkin, checkout } = this.validateStay(dto.check_in, dto.check_out);
+    const manager = this.reservationRepository.manager;
+    const room = await manager.getRepository(RoomEntity).findOne({
+      where: { id: dto.room_id },
+    });
+    if (!room) {
+      throw new NotFoundException(`room ${dto.room_id} not found`);
+    }
+    if (!this.roomRates) {
+      return unavailable(PROVIDER_LIVE_REASON.PROVIDER_ERROR);
+    }
+    const property = await this.roomRates.findProperty(room.site_id);
+    if (!property) {
+      return unavailable(PROVIDER_LIVE_REASON.NOT_PROVIDER);
+    }
+    const boards = await manager.getRepository(RoomBoardOptionEntity).find({
+      where: { room_id: room.id, is_active: true },
+    });
+    const board =
+      (dto.board_option_id
+        ? boards.find(option => option.id === dto.board_option_id)
+        : undefined) ??
+      boards.find(option => option.is_default) ??
+      boards[0];
+    const result = await this.roomRates.findRoomOffer(property, room, {
+      checkin,
+      checkout,
+      adults: dto.adults,
+      childrenAges: resolveChildrenAges(dto.children, dto.children_ages),
+      boardCode: providerBoardCodeFor(board?.code ?? null),
+    });
+    if (!result.available || !result.live) {
+      return unavailable(result.reason ?? PROVIDER_LIVE_REASON.NO_OFFER);
+    }
+    const markupRate = await this.roomRates.markupRate();
+    const { offer } = result.live;
+    return {
+      data: {
+        available: true,
+        board_name: offer.boardName,
+        refundable: offer.refundable,
+        cancellation: toLiveCancellation(offer.cancellationPolicies, markupRate),
+        provider_net_cents: result.live.netCents,
+        reason: null,
+      },
+    };
+  }
 
   // ------------------------------------------------------------------ rates
 

@@ -25,6 +25,9 @@ export type ReservationEmailType =
   | "incident_opened_admin"
   | "incident_message_admin"
   | "incident_message_traveler"
+  // Host "Incidencias" tab (2026-11-27)
+  | "incident_opened_host"
+  | "incident_message_host"
   | "payment_after_expiry_refund_guest"
   | "payment_after_expiry_refund_admin"
   | "no_show_reported_guest"
@@ -188,6 +191,10 @@ export interface BuiltReservationEmail {
 export const INCIDENT_MESSAGE_EMAIL = {
   ADMIN: "incident_message_admin",
   TRAVELER: "incident_message_traveler",
+  /** Host of the site: a message it can read (traveler or V4P). */
+  HOST: "incident_message_host",
+  /** Host of the site: the traveler opened an incident on its reservation. */
+  HOST_OPENED: "incident_opened_host",
 } as const;
 
 export type IncidentMessageEmailType =
@@ -215,7 +222,7 @@ export interface IncidentMessageEmailPayload {
   incident_type: string;
   incident_status: string;
   event: IncidentMessageEvent;
-  /** "traveler" | "admin" (who wrote the message). */
+  /** "traveler" | "admin" | "host" (who wrote the message). */
   author: string;
   body: string;
   site_name: string | null;
@@ -229,4 +236,14 @@ export interface IncidentMessageEmailPayload {
   actor_name: string | null;
   panel_url: string;
   admin_url: string;
+  /**
+   * Host of the site (jsites1.email; booking sites, or provider sites claimed
+   * by the hotel). "" = no host email (legacy/unclaimed): host emails skipped.
+   */
+  host_email: string;
+  /** Host panel link: "Incidencias" tab with the thread open. */
+  host_panel_url: string;
+  /** Audience of the message (admin copy wording). Missing = both sides. */
+  visible_to_traveler?: boolean;
+  visible_to_host?: boolean;
 }

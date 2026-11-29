@@ -163,6 +163,7 @@ describe("platform settings parsing", () => {
       deferred_charge_enabled: false,
       deferred_min_lead_hours: 48,
       provider_markup_rate: 0.15,
+      provider_min_margin_rate: 0.05,
     });
     expect(invalid).toEqual(["deadline_local_time", "default_timezone"]);
   });

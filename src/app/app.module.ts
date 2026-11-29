@@ -18,12 +18,15 @@ import { DogSizesModule } from "@/contexts/dog-sizes/dog-sizes.module";
 import { DogSuppliesModule } from "@/contexts/dog-supplies/dog-supplies.module";
 import { FaqModule } from "@/contexts/faq/faq.module";
 import { GeographyModule } from "@/contexts/geography/geography.module";
+import { IcalModule } from "@/contexts/ical/ical.module";
 import { MailModule } from "@/contexts/mail/mail.module";
 import { PaymentsModule } from "@/contexts/payments/payments.module";
 import { PetPoliciesModule } from "@/contexts/pet-policies/pet-policies.module";
+import { ProviderClaimsModule } from "@/contexts/provider-claims/provider-claims.module";
 import { ProviderReservationsModule } from "@/contexts/provider-reservations/provider-reservations.module";
 import { ProvidersModule } from "@/contexts/providers/providers.module";
 import { ReservationModule } from "@/contexts/reservations/reservation.module";
+import { ReviewsModule } from "@/contexts/reviews/reviews.module";
 import { RoomsModule } from "@/contexts/rooms/rooms.module";
 import { envs } from "@/contexts/shared/configs/envs";
 import { SiteHistoryModule } from "@/contexts/site-history/site-history.module";
@@ -48,6 +51,9 @@ import { WebhookModule } from "../contexts/webhook/webhook.module";
       database: envs.DB_DATABASE,
       autoLoadEntities: true,
       synchronize: false,
+      // Hostinger limits connections per DB user (error 1040, 2026-11-23).
+      // Default mysql2 pool is 10; keep it small and release idle ones.
+      extra: { connectionLimit: 6, maxIdle: 2, idleTimeout: 30_000 },
     }),
     BullModule.forRoot({
       connection: {
@@ -86,6 +92,12 @@ import { WebhookModule } from "../contexts/webhook/webhook.module";
     ProvidersModule,
     // Provider reservations: rates, quote, manual-capture checkout, book
     ProviderReservationsModule,
+    // Hotel claims its imported provider profile (internal, X-Internal-Key)
+    ProviderClaimsModule,
+    // iCal availability sync: host calendars import + public .ics export
+    IcalModule,
+    // Reviews (reseñas): traveler / host / public read / admino (internal)
+    ReviewsModule,
   ],
 })
 export class AppModule {}

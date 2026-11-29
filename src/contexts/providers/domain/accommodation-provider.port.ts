@@ -3,6 +3,7 @@ import type {
   CancelResult,
   PrebookResult,
   ProviderBookInput,
+  ProviderFacility,
   ProviderHotel,
   ProviderHotelRates,
   ProviderHotelSearchQuery,
@@ -25,6 +26,9 @@ export interface AccommodationProvider {
   searchHotels(
     query: ProviderHotelSearchQuery,
   ): Promise<ProviderHotelSearchResult>;
+
+  /** Facility catalogue (ids usable in ProviderHotelSearchQuery.facilityIds). */
+  listFacilities(): Promise<ProviderFacility[]>;
 
   /** Full hotel content (description, images, pets). */
   getHotel(hotelId: string): Promise<ProviderHotel>;
