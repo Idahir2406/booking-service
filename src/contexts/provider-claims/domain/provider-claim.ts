@@ -50,6 +50,7 @@ export const CLAIM_ERROR = {
   INVALID_NAME: "invalid_name",
   EXISTING_PASSWORD_REQUIRED: "existing_password_required",
   EMAIL_IN_USE_BY_TRAVELER: "email_in_use_by_traveler",
+  ACCOUNT_HAS_SITE: "account_has_site",
   FORBIDDEN: "forbidden",
   NOT_PROVIDER: "not_provider",
   INVALID_STATE: "invalid_state",

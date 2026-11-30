@@ -28,6 +28,7 @@ import {
   REVIEW_KIND,
   type ReviewKind,
   toInvitationView,
+  TRAVELER_ROLE,
 } from "../domain/provider-claim";
 import { PROVIDER_CLAIMS_STORE } from "../domain/provider-claims.port";
 import { ProviderClaimsMailerService } from "./provider-claims-mailer.service";
@@ -373,6 +374,17 @@ export class ProviderInvitationsService {
     // uslogin finds the profile by jsites1.email: it must be unique.
     if ((await tx.countOtherSitesWithEmail(email, site.id)) > 0) {
       throw claimException(CLAIM_ERROR.EMAIL_IN_USE_BY_SITE);
+    }
+    // One role per juser_profiles row: claim() rejects traveler accounts, so
+    // never send a link the hotel cannot use.
+    const profile = await tx.findProfileByEmail(email);
+    if (profile?.role === TRAVELER_ROLE) {
+      throw claimException(CLAIM_ERROR.EMAIL_IN_USE_BY_TRAVELER);
+    }
+    // Host session = one site (uslogin): an account already hosting another
+    // site cannot claim this one.
+    if (profile && (await tx.countOtherSitesOwnedByUser(profile.id, site.id)) > 0) {
+      throw claimException(CLAIM_ERROR.ACCOUNT_HAS_SITE);
     }
     const { token, hash } = issueToken();
     const invitation = await tx.insertInvitation({

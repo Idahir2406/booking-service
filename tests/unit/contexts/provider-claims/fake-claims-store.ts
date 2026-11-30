@@ -129,6 +129,12 @@ export class FakeClaimsStore implements ProviderClaimsStore {
     ).length;
   }
 
+  async countOtherSitesOwnedByUser(userId: number, siteId: number): Promise<number> {
+    return this.state.sites.filter(
+      site => site.id !== siteId && site.user_id === userId,
+    ).length;
+  }
+
   async claimSite(siteId: number, userId: number, email: string): Promise<void> {
     const site = this.state.sites.find(item => item.id === siteId);
     if (site) {

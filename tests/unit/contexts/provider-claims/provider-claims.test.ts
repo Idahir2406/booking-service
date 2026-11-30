@@ -186,6 +186,10 @@ describe("ProviderInvitationsService.invite / resend / revoke", () => {
     await expectCode(ctx.admin.invite(1, { email: "a@b.es" }, null), "site_not_found");
     ctx.store.state.sites.push({ id: 5, name: "Otra", alias: null, email: "a@b.es", user_id: 9, profile_mode: "legacy" });
     await expectCode(ctx.admin.invite(SITE_ID, { email: "a@b.es" }, null), "email_in_use_by_site");
+    ctx.store.state.profiles.push({ id: 6, email: "viajero@b.es", password: null, role: "customer", name: null });
+    await expectCode(ctx.admin.invite(SITE_ID, { email: "viajero@b.es" }, null), "email_in_use_by_traveler");
+    ctx.store.state.profiles.push({ id: 9, email: "anfitrion@b.es", password: null, role: "host", name: null });
+    await expectCode(ctx.admin.invite(SITE_ID, { email: "anfitrion@b.es" }, null), "account_has_site");
     (ctx.store.state.sites[0] as { user_id: number | null }).user_id = 3;
     await expectCode(ctx.admin.invite(SITE_ID, { email: "x@b.es" }, null), "site_already_claimed");
     await expectCode(ctx.admin.resend(SITE_ID, {}, null), "site_already_claimed");
@@ -231,7 +235,7 @@ describe("ProviderClaimsService.claim", () => {
   it("requires the current password for an existing account and rolls back", async () => {
     const ctx = await invited();
     ctx.store.state.profiles.push({ id: 77, email: "reservas@hotelsol.es", password: BCRYPT, role: "host", name: null });
-    expect(await ctx.claims.verify({ token: ctx.token }, T0)).toMatchObject({ existing_user: true, existing_has_password: true });
+    expect(await ctx.claims.verify({ token: ctx.token }, T0)).toMatchObject({ existing_user: true, existing_has_password: true, existing_is_traveler: false });
     await expectCode(
       ctx.claims.claim({ token: ctx.token, contact_name: "Laura", password_hash: BCRYPT_2 }, T0),
       "existing_password_required",
@@ -256,6 +260,7 @@ describe("ProviderClaimsService.claim", () => {
       "expired_token",
     );
     ctx.store.state.profiles.push({ id: 5, email: "reservas@hotelsol.es", password: BCRYPT, role: "customer", name: null });
+    expect(await ctx.claims.verify({ token: ctx.token }, T0)).toMatchObject({ existing_user: true, existing_is_traveler: true });
     await expectCode(
       ctx.claims.claim({ token: ctx.token, contact_name: "Laura", password_hash: BCRYPT, existing_verified: true }, T0),
       "email_in_use_by_traveler",

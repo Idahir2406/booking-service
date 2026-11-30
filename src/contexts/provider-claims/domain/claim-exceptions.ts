@@ -37,6 +37,8 @@ const MESSAGES: Readonly<Record<ClaimError, string>> = {
     "Ya tienes una cuenta con este email: escribe tu contraseña actual.",
   [CLAIM_ERROR.EMAIL_IN_USE_BY_TRAVELER]:
     "Este email ya se usa en una cuenta de viajero.",
+  [CLAIM_ERROR.ACCOUNT_HAS_SITE]:
+    "La cuenta de este email ya tiene un alojamiento asignado.",
   [CLAIM_ERROR.FORBIDDEN]: "No puedes gestionar este alojamiento.",
   [CLAIM_ERROR.NOT_PROVIDER]: "Este alojamiento no es una ficha de proveedor.",
   [CLAIM_ERROR.INVALID_STATE]: "La ficha no está en un estado que lo permita.",
@@ -62,6 +64,7 @@ const STATUS: Readonly<Record<ClaimError, number>> = {
   [CLAIM_ERROR.INVALID_NAME]: 400,
   [CLAIM_ERROR.EXISTING_PASSWORD_REQUIRED]: 409,
   [CLAIM_ERROR.EMAIL_IN_USE_BY_TRAVELER]: 409,
+  [CLAIM_ERROR.ACCOUNT_HAS_SITE]: 409,
   [CLAIM_ERROR.FORBIDDEN]: 403,
   [CLAIM_ERROR.NOT_PROVIDER]: 409,
   [CLAIM_ERROR.INVALID_STATE]: 409,

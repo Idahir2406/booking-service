@@ -117,6 +117,8 @@ export interface ProviderClaimsTx {
   findSite(siteId: number, lock?: boolean): Promise<ClaimSite | null>;
   /** Other jsites1 rows whose email/email2 is `email` (login ambiguity). */
   countOtherSitesWithEmail(email: string, siteId: number): Promise<number>;
+  /** jsites1 rows other than siteId whose user_id is this account. */
+  countOtherSitesOwnedByUser(userId: number, siteId: number): Promise<number>;
   /** user_id, email = invite email, accepted = 'S'. */
   claimSite(siteId: number, userId: number, email: string): Promise<void>;
 

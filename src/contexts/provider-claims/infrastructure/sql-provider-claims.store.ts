@@ -200,6 +200,19 @@ class SqlProviderClaimsTx implements ProviderClaimsTx {
     return Number(row?.total ?? 0);
   }
 
+  async countOtherSitesOwnedByUser(
+    userId: number,
+    siteId: number,
+  ): Promise<number> {
+    const row = await this.legacyDb.queryOne<CountRow>(
+      `SELECT COUNT(*) AS total FROM ${legacyTableSql(LEGACY_TABLE.SITES1)}
+       WHERE customer = ? AND id <> ? AND user_id = ?`,
+      [LEGACY_CUSTOMER, siteId, userId],
+      this.manager,
+    );
+    return Number(row?.total ?? 0);
+  }
+
   async claimSite(siteId: number, userId: number, email: string): Promise<void> {
     await this.legacyDb.query(
       `UPDATE ${legacyTableSql(LEGACY_TABLE.SITES1)}

@@ -40,6 +40,8 @@ export interface VerifyView {
   email: string;
   existing_user: boolean;
   existing_has_password: boolean;
+  /** Email belongs to a traveler account: claim() rejects it, so the page must not offer linking. */
+  existing_is_traveler: boolean;
 }
 
 export interface ClaimView {
@@ -101,6 +103,7 @@ export class ProviderClaimsService {
       email: invitation.email,
       existing_user: profile !== null,
       existing_has_password: profile !== null && hasPassword(profile.password),
+      existing_is_traveler: profile !== null && profile.role === TRAVELER_ROLE,
     };
   }
 
@@ -138,6 +141,9 @@ export class ProviderClaimsService {
       if (profile) {
         if (profile.role === TRAVELER_ROLE) {
           throw claimException(CLAIM_ERROR.EMAIL_IN_USE_BY_TRAVELER);
+        }
+        if ((await tx.countOtherSitesOwnedByUser(profile.id, site.id)) > 0) {
+          throw claimException(CLAIM_ERROR.ACCOUNT_HAS_SITE);
         }
         const withPassword = hasPassword(profile.password);
         if (withPassword && !existingVerified) {
