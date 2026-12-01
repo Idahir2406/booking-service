@@ -44,8 +44,7 @@ import { ReservationRefundService } from "../services/reservation-refund.service
 /**
  * Route classification (F0):
  * PUBLIC (traveler, browser): feedback/:token (GET/POST), quote, checkout,
- *   public/rooms/:room_id/calendar, public/rooms/:room_id/provider-nights,
- *   GET :id (requires ?session_id).
+ *   public/rooms/:room_id/calendar, GET :id (requires ?session_id).
  * INTERNAL (X-Internal-Key, via web/php/booking_host_api.php): everything else.
  * PATCH /:id (confirm without payment) and DELETE /:id were removed.
  */
@@ -111,8 +110,13 @@ export class ReservationController {
     return this.occupancyService.getProviderAvailability(site_id, from, to);
   }
 
-  /** /reservar date picker hint of a provider room: 7 nights from `from`. */
-  @Get("public/rooms/:room_id/provider-nights")
+  /**
+   * /reservar date picker hint of a provider room: 7 nights from `from`.
+   * Internal (php/booking_reservation_api.php, session rate limit): each call
+   * may run up to 7 provider searches, so the browser never calls it directly.
+   */
+  @Get("by-room/:room_id/provider-nights")
+  @UseGuards(InternalApiKeyGuard)
   getPublicRoomProviderNights(
     @Param("room_id", ParseIntPipe) room_id: number,
     @Query("from") from: string,
