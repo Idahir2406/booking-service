@@ -28,6 +28,7 @@ import { resolveChildrenAges } from "@/src/contexts/providers/services/provider-
 import {
   PROVIDER_UNIT_EDITABLE_FIELDS,
   providerUnitBody,
+  shouldActivateOnPrice,
 } from "@/src/contexts/site-wizard/utils/provider-managed.utils";
 
 import { HOTEL_RESPONSE, RATES_RESPONSE } from "./fixtures/nuitee.fixtures";
@@ -323,5 +324,24 @@ describe("wizard step 2 whitelist for provider rooms", () => {
     expect(merged).toMatchObject({ name: "Nueva", price_per_night: 99, max_guests: 2, bathrooms: 1, site_unit_id: 1 });
     expect(merged).not.toHaveProperty("copies");
     expect(PROVIDER_UNIT_EDITABLE_FIELDS).not.toContain("max_guests");
+  });
+});
+
+describe("wizard step 2 activation of priceless provider rooms", () => {
+  it("activates an inactive room imported without price when it gets one", () => {
+    expect(shouldActivateOnPrice({ is_active: false, price_per_night: 0 }, 80)).toBe(true);
+  });
+
+  it("keeps it inactive while the price is still 0 or missing", () => {
+    expect(shouldActivateOnPrice({ is_active: false, price_per_night: 0 }, 0)).toBe(false);
+    expect(shouldActivateOnPrice({ is_active: false, price_per_night: 0 }, null)).toBe(false);
+  });
+
+  it("never reactivates a priced room (delisted by the provider)", () => {
+    expect(shouldActivateOnPrice({ is_active: false, price_per_night: 95 }, 110)).toBe(false);
+  });
+
+  it("does nothing for active rooms", () => {
+    expect(shouldActivateOnPrice({ is_active: true, price_per_night: 0 }, 80)).toBe(false);
   });
 });
