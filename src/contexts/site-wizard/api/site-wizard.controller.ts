@@ -29,6 +29,10 @@ import {
 
 import { InternalApiKeyGuard } from "@/shared/guards/internal-api-key.guard";
 
+import {
+  type ProviderCancellationPreview,
+  ProviderCancellationPreviewService,
+} from "@/contexts/providers/services/provider-cancellation-preview.service";
 import { InvalidAdminActorError } from "@/contexts/reservations/utils/incident-admin.util";
 import { SiteAuditService } from "@/contexts/site-history/services/site-audit.service";
 import { orUndefined } from "@/contexts/site-history/utils/or-undefined.util";
@@ -50,13 +54,13 @@ import { SiteServicesWizardService } from "../services/site-services-wizard.serv
 import { SiteUnitsWizardService } from "../services/site-units-wizard.service";
 import { SiteWizardService } from "../services/site-wizard.service";
 import {
-  parseOptionalUserId,
-  parsePublishInput,
-} from "../utils/site-review.utils";
-import {
   lockProviderPropertyFields,
   stripServicePrices,
 } from "../utils/provider-managed.utils";
+import {
+  parseOptionalUserId,
+  parsePublishInput,
+} from "../utils/site-review.utils";
 import {
   auditableBookingSettings,
   auditableContent,
@@ -77,6 +81,7 @@ type RequestHeaders = Record<string, unknown>;
 @UseGuards(InternalApiKeyGuard)
 export class SiteWizardController {
   constructor(
+    private readonly providerCancellationPreview: ProviderCancellationPreviewService,
     private readonly siteWizardService: SiteWizardService,
     private readonly siteUnitsWizardService: SiteUnitsWizardService,
     private readonly siteDogPolicyWizardService: SiteDogPolicyWizardService,
@@ -437,6 +442,18 @@ export class SiteWizardController {
   }
 
   // Step 6 "Reservas": availability rule (Stripe via existing endpoints).
+
+  /**
+   * Provider sites: the provider's cancellation terms (read-only example of
+   * one sample stay). Hosts cannot change them: V4P pays the provider under
+   * each rate's policy.
+   */
+  @Get(":siteId/provider-cancellation")
+  getProviderCancellation(
+    @Param("siteId", ParseIntPipe) siteId: number,
+  ): Promise<ProviderCancellationPreview> {
+    return this.providerCancellationPreview.forSite(siteId);
+  }
 
   @Get(":siteId/booking-settings")
   getBookingSettings(

@@ -16,6 +16,7 @@ import { PaymentsModule } from "@/contexts/payments/payments.module";
 import { UnitPetPolicyEntity } from "@/contexts/pet-policies/entities/unit-pet-policy.entity";
 import { UnitPetPolicyZoneEntity } from "@/contexts/pet-policies/entities/unit-pet-policy-zone.entity";
 import { ProviderPropertyEntity } from "@/contexts/providers/entities/provider-property.entity";
+import { ProvidersModule } from "@/contexts/providers/providers.module";
 import { ReservationEntity } from "@/contexts/reservations/entities/reservation.entity";
 import { ReservationGuestFeedbackEntity } from "@/contexts/reservations/entities/reservation-guest-feedback.entity";
 import { RoomEntity } from "@/contexts/rooms/entities/room.entity";
@@ -62,6 +63,7 @@ import { SiteWizardService } from "./services/site-wizard.service";
     GeographyModule,
     MailModule,
     PaymentsModule,
+    ProvidersModule,
     RoomsModule,
     SiteHistoryModule,
     StripeModule,
