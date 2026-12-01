@@ -1,8 +1,20 @@
-import { BadRequestException, Injectable } from "@nestjs/common";
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from "@nestjs/common";
 
 import { AvailabilityService } from "../../availability/services/availability.service";
 import { BlocksService } from "../../blocks/services/blocks.service";
+import { addDays } from "../../ical/domain/ical-dates";
 import { LEGACY_PROFILE_MODE } from "../../providers/admin/domain/provider-import";
+import {
+  PROVIDER_AVAILABILITY_ERROR,
+  PROVIDER_AVAILABILITY_MAX_NIGHTS,
+  type ProviderNightCell,
+  type ProviderSiteAvailability,
+} from "../../providers/domain/provider-night-availability";
+import { ProviderNightAvailabilityService } from "../../providers/services/provider-night-availability.service";
 import { RoomsService } from "../../rooms/services/rooms.service";
 import { envs } from "../../shared/configs/envs";
 import { MysqlService } from "../../shared/services/mysql.service";
@@ -11,7 +23,21 @@ import {
   parseOccupancyRange,
   type SiteOccupancy,
 } from "../utils/reservation-occupancy.util";
+import { getNightDatesUtc } from "../utils/reservation-policy.util";
 import { ReservationService } from "./reservation.service";
+
+/** Furthest first night the public picker may ask about (days from today). */
+export const PUBLIC_PROVIDER_NIGHTS_HORIZON_DAYS = 365;
+
+export interface PublicRoomProviderNights {
+  room_id: number;
+  from: string;
+  to: string;
+  adults: number;
+  checked_at: string | null;
+  provider_error: boolean;
+  nights: ProviderNightCell[];
+}
 
 interface SiteProfileModeRow {
   profile_mode: string | null;
@@ -32,6 +58,7 @@ export class ReservationOccupancyService {
     private readonly blocksService: BlocksService,
     private readonly availabilityService: AvailabilityService,
     private readonly mysqlService: MysqlService,
+    private readonly providerNights: ProviderNightAvailabilityService,
   ) {}
 
   async getSiteOccupancy(
@@ -81,6 +108,66 @@ export class ReservationOccupancyService {
       blocks,
       availability,
     });
+  }
+
+  /**
+   * Live provider availability per room and night (weekly view of the host
+   * calendar, max PROVIDER_AVAILABILITY_MAX_NIGHTS). v4p sites answer
+   * provider_site false with no rooms.
+   */
+  async getProviderAvailability(
+    siteId: number,
+    from: unknown,
+    to: unknown,
+  ): Promise<ProviderSiteAvailability> {
+    const range = parseOccupancyRange(from, to);
+    if (!range.ok) {
+      throw new BadRequestException(range.error);
+    }
+    if (range.nights > PROVIDER_AVAILABILITY_MAX_NIGHTS) {
+      throw new BadRequestException(PROVIDER_AVAILABILITY_ERROR.TOO_LONG);
+    }
+    const nights = getNightDatesUtc(range.from, addDays(range.to, 1));
+    const result = await this.providerNights.forSite(siteId, nights);
+    return { site_id: siteId, from: range.from, to: range.to, ...result };
+  }
+
+  /**
+   * /reservar date picker of a provider room: PROVIDER_AVAILABILITY_MAX_NIGHTS
+   * nights from `from` (today or later). No guest data.
+   */
+  async getPublicRoomProviderNights(
+    roomId: number,
+    from: unknown,
+  ): Promise<PublicRoomProviderNights> {
+    const room = await this.roomsService.findOne(roomId);
+    if (!room.is_active || !room.provider_room_id) {
+      throw new NotFoundException(`room with id ${roomId} not found`);
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    const requested = parseOccupancyRange(from, from);
+    if (!requested.ok) {
+      throw new BadRequestException(requested.error);
+    }
+    // ISO days compare as strings: the later of the two.
+    const start = [requested.from, today].sort().at(-1) ?? today;
+    if (start > addDays(today, PUBLIC_PROVIDER_NIGHTS_HORIZON_DAYS)) {
+      throw new BadRequestException(PROVIDER_AVAILABILITY_ERROR.TOO_LONG);
+    }
+    const to = addDays(start, PROVIDER_AVAILABILITY_MAX_NIGHTS - 1);
+    const nights = getNightDatesUtc(start, addDays(to, 1));
+    const result = await this.providerNights.forSite(room.site_id, nights, {
+      roomId,
+    });
+    return {
+      room_id: roomId,
+      from: start,
+      to,
+      adults: result.adults,
+      checked_at: result.checked_at,
+      provider_error: result.provider_error,
+      nights: result.rooms.find(row => row.room_id === roomId)?.nights ?? [],
+    };
   }
 
   private async isProviderSite(siteId: number): Promise<boolean> {

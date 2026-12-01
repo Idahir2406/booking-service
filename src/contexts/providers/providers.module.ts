@@ -27,6 +27,7 @@ import {
 } from "./infrastructure/nuitee/nuitee.client";
 import { NuiteeProvider } from "./infrastructure/nuitee/nuitee.provider";
 import { AccommodationProviderRegistry } from "./services/accommodation-provider.registry";
+import { ProviderNightAvailabilityService } from "./services/provider-night-availability.service";
 import { ProviderRoomImportService } from "./services/provider-room-import.service";
 import { ProviderRoomRatesService } from "./services/provider-room-rates.service";
 
@@ -82,10 +83,12 @@ export function petFacilityConfigFromEnv(): PetFacilityConfig {
     ProviderSiteDeletionService,
     ProviderRoomImportService,
     ProviderRoomRatesService,
+    ProviderNightAvailabilityService,
   ],
   exports: [
     ProviderRoomImportService,
     ProviderRoomRatesService,
+    ProviderNightAvailabilityService,
     ACCOMMODATION_PROVIDER,
     AccommodationProviderRegistry,
     NuiteeProvider,

@@ -1,6 +1,8 @@
+import type { ProviderSiteAvailability } from "../../providers/domain/provider-night-availability";
 import type { FeedbackSummaryDto } from "../dto/feedback-summary.dto";
 import type { PublicRoomCalendarDto } from "../dto/public-room-calendar.dto";
 import type { ReservationWithRoomName } from "../dto/reservation-with-room.dto";
+import type { PublicRoomProviderNights } from "../services/reservation-occupancy.service";
 import type { SiteOccupancy } from "../utils/reservation-occupancy.util";
 
 import {
@@ -42,7 +44,8 @@ import { ReservationRefundService } from "../services/reservation-refund.service
 /**
  * Route classification (F0):
  * PUBLIC (traveler, browser): feedback/:token (GET/POST), quote, checkout,
- *   public/rooms/:room_id/calendar, GET :id (requires ?session_id).
+ *   public/rooms/:room_id/calendar, public/rooms/:room_id/provider-nights,
+ *   GET :id (requires ?session_id).
  * INTERNAL (X-Internal-Key, via web/php/booking_host_api.php): everything else.
  * PATCH /:id (confirm without payment) and DELETE /:id were removed.
  */
@@ -91,6 +94,30 @@ export class ReservationController {
     @Query("to") to: string,
   ): Promise<SiteOccupancy> {
     return this.occupancyService.getSiteOccupancy(site_id, from, to);
+  }
+
+  /**
+   * Weekly live provider availability of the host calendar (provider sites):
+   * per room and night available / no_offer / unknown. `from`/`to` are
+   * inclusive nights, max 7. "no_offer" is not "occupied".
+   */
+  @Get("by-site/:site_id/provider-availability")
+  @UseGuards(InternalApiKeyGuard)
+  getSiteProviderAvailability(
+    @Param("site_id", ParseIntPipe) site_id: number,
+    @Query("from") from: string,
+    @Query("to") to: string,
+  ): Promise<ProviderSiteAvailability> {
+    return this.occupancyService.getProviderAvailability(site_id, from, to);
+  }
+
+  /** /reservar date picker hint of a provider room: 7 nights from `from`. */
+  @Get("public/rooms/:room_id/provider-nights")
+  getPublicRoomProviderNights(
+    @Param("room_id", ParseIntPipe) room_id: number,
+    @Query("from") from: string,
+  ): Promise<PublicRoomProviderNights> {
+    return this.occupancyService.getPublicRoomProviderNights(room_id, from);
   }
 
   @Get("public/rooms/:room_id/calendar")
