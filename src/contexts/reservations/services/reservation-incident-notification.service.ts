@@ -9,7 +9,7 @@ import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
 
 import { LEGACY_PROFILE_MODE } from "../../providers/admin/domain/provider-import";
-import { envs } from "../../shared/configs/envs";
+import { bookingAdminRecipients, envs } from "../../shared/configs/envs";
 import { MysqlService } from "../../shared/services/mysql.service";
 import { ReservationEntity } from "../entities/reservation.entity";
 import { ReservationIncidentEntity } from "../entities/reservation-incident.entity";
@@ -162,7 +162,7 @@ export function incidentAdminUrl(incidentId: number): string {
 
 /**
  * Incident chat emails (2026-10-25, host 2026-11-27): every message sends one
- * email to the admin (BOOKING_ADMIN_EMAIL), one to the traveler (legacy
+ * email to the admin (BOOKING_ADMIN_EMAILS), one to the traveler (legacy
  * profile email, else reservation.guest_email) and one to the host
  * (jsites1.email), each filtered by the message audience
  * (filterIncidentRecipients). Called AFTER the transaction committed; best
@@ -245,7 +245,7 @@ export class ReservationIncidentNotificationService {
         nonEmpty(profile?.name) ?? nonEmpty(reservation?.guest_name),
       traveler_email:
         nonEmpty(profile?.email) ?? nonEmpty(reservation?.guest_email) ?? "",
-      admin_email: envs.BOOKING_ADMIN_EMAIL,
+      admin_email: bookingAdminRecipients(),
       actor_name: nonEmpty(input.actorName),
       panel_url: incidentPanelUrl(incident.id),
       admin_url: incidentAdminUrl(incident.id),

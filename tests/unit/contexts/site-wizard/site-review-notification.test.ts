@@ -1,6 +1,6 @@
 import type { WizardReviewPayload } from "@/src/contexts/site-wizard/types/site-wizard.types";
 
-import { envs } from "@/src/contexts/shared/configs/envs";
+import { bookingAdminRecipients, envs } from "@/src/contexts/shared/configs/envs";
 import {
   SiteReviewNotifierService,
   siteSubmittedAdminMail,
@@ -98,7 +98,7 @@ describe("own-host wizard publish -> admin review email", () => {
 describe("siteSubmittedAdminMail", () => {
   it("builds the Spanish admin email with flow type, host email and admin link", () => {
     const mail = siteSubmittedAdminMail({ siteId: SITE_ID, siteName: "Casa <Pinar>", hostEmail: "host@example.com" });
-    expect(mail.to).toBe(envs.BOOKING_ADMIN_EMAIL);
+    expect(mail.to).toBe(bookingAdminRecipients());
     expect(mail.subject).toBe("Alojamiento enviado a revisión: Casa <Pinar>");
     expect(mail.html).toContain("Casa &lt;Pinar&gt;");
     expect(mail.html).toContain("anfitrión propio");
@@ -119,7 +119,7 @@ describe("SiteReviewNotifierService", () => {
       expect(enqueue).toHaveBeenCalledWith(
         expect.objectContaining({
           to: envs.BOOKING_DEV_EMAIL,
-          subject: `[DEV → ${envs.BOOKING_ADMIN_EMAIL}] Alojamiento enviado a revisión: Pinar`,
+          subject: `[DEV → ${bookingAdminRecipients()}] Alojamiento enviado a revisión: Pinar`,
         }),
       );
 

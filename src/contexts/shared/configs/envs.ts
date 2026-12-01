@@ -2,6 +2,20 @@ import { config } from "dotenv";
 import { z } from "zod";
 
 config();
+
+/** "a@x.com, b@y.com" -> de-duplicated list of valid emails (at least one). */
+export const emailListSchema = z
+  .string()
+  .transform(value => [
+    ...new Set(
+      value
+        .split(",")
+        .map(email => email.trim())
+        .filter(email => email !== ""),
+    ),
+  ])
+  .pipe(z.array(z.email()).min(1));
+
 const envSchema = z.object({
   PORT: z.coerce.number().default(3000),
   PRODUCTION_PORT: z.coerce.number().default(3000),
@@ -42,7 +56,9 @@ const envSchema = z.object({
   BOOKING_EMAIL_TOKEN: z.string().optional(),
   FEEDBACK_PAYOUT_DELAY_HOURS: z.coerce.number().default(24),
   BOOKING_DEV_EMAIL: z.string().email().default("idairreyes@gmail.com"),
-  BOOKING_ADMIN_EMAIL: z.string().email().default("reservas@viajes4patas.com"),
+  // Comma-separated admin recipients ("a@x.com, b@y.com"), parsed to a
+  // de-duplicated list; each one must be a valid email.
+  BOOKING_ADMIN_EMAILS: emailListSchema.default(["reservas@viajes4patas.com"]),
   BOOKING_EMAIL_LANG: z.string().default("es"),
   SMTP_HOST: z.string(),
   SMTP_PORT: z.coerce.number().default(465),
@@ -148,3 +164,8 @@ const envSchema = z.object({
 });
 
 export const envs = envSchema.parse(process.env);
+
+/** Admin recipients as one `to` value (nodemailer accepts a comma list). */
+export function bookingAdminRecipients(): string {
+  return envs.BOOKING_ADMIN_EMAILS.join(", ");
+}

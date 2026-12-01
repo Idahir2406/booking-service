@@ -5,7 +5,7 @@ import { Injectable, Logger } from "@nestjs/common";
 
 import { MailQueueService } from "../../mail/mail-queue.service";
 import { ReservationEmailService } from "../../reservations/services/reservation-email.service";
-import { envs } from "../../shared/configs/envs";
+import { bookingAdminRecipients, envs } from "../../shared/configs/envs";
 import { MysqlService } from "../../shared/services/mysql.service";
 
 function errorMessage(error: unknown): string {
@@ -96,7 +96,7 @@ export class ProviderNotifierService {
     if (lines.length === 0) {
       return;
     }
-    const intended = envs.BOOKING_ADMIN_EMAIL;
+    const intended = bookingAdminRecipients();
     const production = envs.NODE_ENV === "production";
     const items = lines.map(line => `<li>${escapeHtml(line)}</li>`).join("");
     const html = `${production ? "" : `<p><em>Destinatario real: ${escapeHtml(intended)}</em></p>`}<p>${escapeHtml(subject)}</p><ul>${items}</ul>`;

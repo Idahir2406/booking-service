@@ -2,7 +2,7 @@ import type { MailMessage } from "@/contexts/provider-claims/services/provider-c
 
 import { Injectable, Logger } from "@nestjs/common";
 
-import { envs } from "@/shared/configs/envs";
+import { bookingAdminRecipients, envs } from "@/shared/configs/envs";
 
 import { MailQueueService } from "@/contexts/mail/mail-queue.service";
 import {
@@ -20,12 +20,12 @@ export interface SiteSubmittedInput {
 /**
  * Pure builder (tested): admin alert for an own-host listing submitted for
  * review from the wizard (step 7). Same layout and recipient as the hotel
- * claim admin emails (BOOKING_ADMIN_EMAIL). No guest or payment data.
+ * claim admin emails (BOOKING_ADMIN_EMAILS). No guest or payment data.
  */
 export function siteSubmittedAdminMail(input: SiteSubmittedInput): MailMessage {
   const email = (input.hostEmail ?? "").trim();
   return {
-    to: envs.BOOKING_ADMIN_EMAIL,
+    to: bookingAdminRecipients(),
     ...adminMail({
       siteId: input.siteId,
       url: adminSiteHistoryUrl(input.siteId),

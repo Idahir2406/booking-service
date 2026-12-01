@@ -131,7 +131,7 @@ export class IcalNotifierService {
       list.push(host);
     }
     if (withAdmin || list.length === 0) {
-      list.push(envs.BOOKING_ADMIN_EMAIL);
+      list.push(...envs.BOOKING_ADMIN_EMAILS);
     }
     return [...new Set(list)];
   }

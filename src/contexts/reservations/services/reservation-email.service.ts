@@ -18,7 +18,7 @@ import { Site } from "@/src/types/site.types";
 
 import { MailQueueService } from "../../mail/mail-queue.service";
 import { ReservationEconomicsService } from "../../payments/services/reservation-economics.service";
-import { envs } from "../../shared/configs/envs";
+import { bookingAdminRecipients, envs } from "../../shared/configs/envs";
 import {
   formatScheduleText,
   type SiteSchedule,
@@ -463,7 +463,7 @@ export class ReservationEmailService {
       {
         report_reason: feedback.report_reason ?? "",
         comment: feedback.comment ?? "",
-        admin_email: envs.BOOKING_ADMIN_EMAIL,
+        admin_email: bookingAdminRecipients(),
       },
     );
   }
@@ -486,7 +486,7 @@ export class ReservationEmailService {
     });
     await this.sendReservationEmail("payout_failed_admin", reservation, site, {
       error_message: errorMessage,
-      admin_email: envs.BOOKING_ADMIN_EMAIL,
+      admin_email: bookingAdminRecipients(),
     });
   }
 
@@ -515,7 +515,7 @@ export class ReservationEmailService {
     });
     await this.sendReservationEmail("refund_failed_admin", reservation, site, {
       error_message: failureReason,
-      admin_email: envs.BOOKING_ADMIN_EMAIL,
+      admin_email: bookingAdminRecipients(),
     });
   }
 
@@ -532,7 +532,7 @@ export class ReservationEmailService {
       {
         cancel_reason: reason,
         comment: notes ?? "",
-        admin_email: envs.BOOKING_ADMIN_EMAIL,
+        admin_email: bookingAdminRecipients(),
       },
     );
   }
@@ -556,7 +556,7 @@ export class ReservationEmailService {
         report_reason: incidentType,
         comment: description,
         refund: payoutBlocked,
-        admin_email: envs.BOOKING_ADMIN_EMAIL,
+        admin_email: bookingAdminRecipients(),
       },
     );
   }
@@ -574,7 +574,7 @@ export class ReservationEmailService {
       {
         cancel_reason: reason,
         total_cents: amountCents,
-        admin_email: envs.BOOKING_ADMIN_EMAIL,
+        admin_email: bookingAdminRecipients(),
       },
     );
   }
@@ -593,7 +593,7 @@ export class ReservationEmailService {
       "payment_after_expiry_refund_admin",
       reservation,
       site,
-      { admin_email: envs.BOOKING_ADMIN_EMAIL },
+      { admin_email: bookingAdminRecipients() },
     );
   }
 
@@ -671,7 +671,7 @@ export class ReservationEmailService {
       {
         amount_cents: amountCents,
         error_message: failure,
-        admin_email: envs.BOOKING_ADMIN_EMAIL,
+        admin_email: bookingAdminRecipients(),
       },
     );
   }
@@ -688,7 +688,7 @@ export class ReservationEmailService {
       {
         report_reason: reason,
         comment: "Stripe chargeback/dispute created",
-        admin_email: envs.BOOKING_ADMIN_EMAIL,
+        admin_email: bookingAdminRecipients(),
       },
     );
     await this.sendReservationEmail("feedback_report_host", reservation, site, {

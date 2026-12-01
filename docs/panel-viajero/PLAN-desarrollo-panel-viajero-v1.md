@@ -908,7 +908,7 @@ reservation_ref, site_*, checkin, checkout, last_activity_at` y `author_display`
 **Emails (best effort, tras el commit, nunca rompen la petición; errores al log)** — `ReservationIncidentNotificationService`
 | Evento | Destinatarios | Plantilla |
 | --- | --- | --- |
-| Mensaje del viajero | admin (`BOOKING_ADMIN_EMAIL`) + copia al viajero | `incident_message_admin` + `incident_message_traveler` |
+| Mensaje del viajero | admin (`BOOKING_ADMIN_EMAILS`) + copia al viajero | `incident_message_admin` + `incident_message_traveler` |
 | Mensaje de V4P | viajero + copia al admin (con el actor) | `incident_message_traveler` + `incident_message_admin` |
 | Nota de `needs_info`/`in_review` (crea mensaje) | viajero + copia admin | ídem (`event: status_note`) |
 | Paso a `resolved` con nota (resolution_note) | viajero + copia admin | ídem (`event: resolved`; re-envío idempotente no repite) |

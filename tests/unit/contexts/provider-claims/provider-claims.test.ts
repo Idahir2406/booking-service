@@ -1,6 +1,6 @@
 import type { WizardDogPolicy } from "@/src/contexts/site-wizard/types/site-wizard.types";
 
-import { envs } from "@/src/contexts/shared/configs/envs";
+import { bookingAdminRecipients, envs } from "@/src/contexts/shared/configs/envs";
 import { claimErrorCode } from "@/src/contexts/provider-claims/domain/claim-exceptions";
 import {
   hashToken,
@@ -369,7 +369,7 @@ describe("submit / review lifecycle", () => {
       const mailer = new ProviderClaimsMailerService({ enqueue } as never);
       await mailer.sendAdminSubmitted({ siteId: SITE_ID, siteName: "Hotel Sol", email: "reservas@hotelsol.es", kind: "initial" });
       const sent = (enqueue.mock.calls[0] as unknown as [{ to: string; subject: string; html: string }])[0];
-      expect(sent.to).toBe(envs.BOOKING_ADMIN_EMAIL);
+      expect(sent.to).toBe(bookingAdminRecipients());
       expect(sent.subject).toBe("Ficha de hotel enviada a revisión: Hotel Sol");
       expect(sent.html).toContain("hotel importado (Nuitee)");
       expect(sent.html).toContain("reservas@hotelsol.es");

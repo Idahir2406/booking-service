@@ -1,7 +1,7 @@
 import { Injectable, Logger } from "@nestjs/common";
 
 import { MailQueueService } from "../../mail/mail-queue.service";
-import { envs } from "../../shared/configs/envs";
+import { bookingAdminRecipients, envs } from "../../shared/configs/envs";
 import {
   CONTENT_CHANGE,
   type ContentChange,
@@ -255,7 +255,7 @@ export class ProviderClaimsMailerService {
     lines: readonly string[],
   ): Promise<boolean> {
     return this.send(
-      { to: envs.BOOKING_ADMIN_EMAIL, ...adminMail({ subject, lines, siteId }) },
+      { to: bookingAdminRecipients(), ...adminMail({ subject, lines, siteId }) },
       `Admin "${subject}"`,
     );
   }

@@ -17,7 +17,7 @@ import {
   incidentPreview,
   TravelerIncidentInboxService,
 } from "@/src/contexts/reservations/services/traveler-incident-inbox.service";
-import { envs } from "@/src/contexts/shared/configs/envs";
+import { bookingAdminRecipients } from "@/src/contexts/shared/configs/envs";
 
 const OWNER = 10;
 const OTHER = 99;
@@ -277,7 +277,7 @@ describe("ReservationIncidentNotificationService", () => {
     ]);
     expect(calls[0][1]).toMatchObject({
       traveler_email: "ana@example.com",
-      admin_email: envs.BOOKING_ADMIN_EMAIL,
+      admin_email: bookingAdminRecipients(),
       site_name: "Casa Pinos",
       site_town: "Olot",
       checkin: "2099-08-10",

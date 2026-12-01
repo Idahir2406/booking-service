@@ -5,7 +5,7 @@ import { Injectable, Logger } from "@nestjs/common";
 
 import { MailQueueService } from "../../mail/mail-queue.service";
 import { resolveIncidentHostEmail } from "../../reservations/services/reservation-incident-notification.service";
-import { envs } from "../../shared/configs/envs";
+import { bookingAdminRecipients } from "../../shared/configs/envs";
 import {
   buildReviewEmail,
   REVIEW_EMAIL,
@@ -148,7 +148,7 @@ export class ReviewNotificationService {
     }
   }
 
-  /** Report → V4P (BOOKING_ADMIN_EMAIL). */
+  /** Report → V4P (BOOKING_ADMIN_EMAILS). */
   async notifyReport(
     review: SiteReviewEntity,
     report: SiteReviewReportEntity,
@@ -156,7 +156,7 @@ export class ReviewNotificationService {
     try {
       const site = await this.directory.site(review.site_id);
       await this.send(REVIEW_EMAIL.REPORTED_ADMIN, {
-        to: envs.BOOKING_ADMIN_EMAIL,
+        to: bookingAdminRecipients(),
         site_name: nonEmpty(site?.name) ?? `Alojamiento #${review.site_id}`,
         reservation_id: review.reservation_id,
         review_id: review.id,

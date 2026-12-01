@@ -137,7 +137,7 @@ Requisitos: migraciones F-PV7a aplicadas, booking con `INTERNAL_API_KEY` = `BOOK
 ## 7. Chat + emails (2026-10-25)
 
 - Cada mensaje de V4P (`POST /v1/incidents/:id/messages`) y cada nota que ve el viajero (`needs_info`/`in_review`
-  con nota, `resolved` con nota) envía un email al viajero y una copia a `BOOKING_ADMIN_EMAIL` (con el actor
+  con nota, `resolved` con nota) envía un email al viajero y una copia a `BOOKING_ADMIN_EMAILS` (con el actor
   `x-actor-name`). Cada mensaje del viajero envía un email al admin con enlace a `admIncidencia.php?id=N`
   (`BOOKING_ADMIN_URL`, por defecto web + `/admino`). Best effort tras el commit.
 - El viajero puede escribir en cualquier estado abierto; resuelta → 409 `incident_closed` (aquí sigue llegando como `conflict`).

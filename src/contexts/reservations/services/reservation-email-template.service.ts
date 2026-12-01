@@ -12,7 +12,7 @@ import type {
 import { Injectable, Logger } from "@nestjs/common";
 
 import { timezoneLabel } from "../../payments/domain/cancellation-policy";
-import { envs } from "../../shared/configs/envs";
+import { bookingAdminRecipients } from "../../shared/configs/envs";
 import {
   INCIDENT_MESSAGE_EMAIL,
   INCIDENT_MESSAGE_EVENT,
@@ -109,7 +109,7 @@ export class ReservationEmailTemplateService {
     const block = this.formatReservationBlock(payload);
     const guestEmail = (payload.guest_email ?? "").trim();
     const hostEmail = (payload.host_email ?? "").trim();
-    const adminEmail = (payload.admin_email ?? envs.BOOKING_ADMIN_EMAIL).trim();
+    const adminEmail = (payload.admin_email ?? bookingAdminRecipients()).trim();
 
     const dispatch = (
       to: string,
@@ -701,7 +701,7 @@ export class ReservationEmailTemplateService {
       emailType === "payout_blocked_admin";
     const to = (
       forAdmin
-        ? (payload.admin_email ?? envs.BOOKING_ADMIN_EMAIL)
+        ? (payload.admin_email ?? bookingAdminRecipients())
         : payload.host_email
     ).trim();
     const roleLabel = forAdmin ? "admin" : "anfitrión";
