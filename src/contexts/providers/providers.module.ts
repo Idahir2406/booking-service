@@ -5,6 +5,7 @@ import { PaymentsModule } from "../payments/payments.module";
 import { ProviderHostInvitationEntity } from "../provider-claims/entities/provider-host-invitation.entity";
 import { RoomEntity } from "../rooms/entities/room.entity";
 import { RoomsModule } from "../rooms/rooms.module";
+import { SharedAiModule } from "../shared/ai/shared-ai.module";
 import { envs } from "../shared/configs/envs";
 import { LegacyDbModule } from "../shared/legacy-db/legacy-db.module";
 import { ProviderAdminController } from "./admin/api/provider-admin.controller";
@@ -18,8 +19,14 @@ import {
 import { ProviderAdminService } from "./admin/services/provider-admin.service";
 import { ProviderSiteDeletionService } from "./admin/services/provider-site-deletion.service";
 import { ACCOMMODATION_PROVIDER } from "./domain/accommodation-provider.port";
+import { CONTENT_REWRITER } from "./domain/content-rewriter.port";
 import { ProviderOfferEntity } from "./entities/provider-offer.entity";
 import { ProviderPropertyEntity } from "./entities/provider-property.entity";
+import {
+  CLAUDE_REWRITE_CONFIG,
+  ClaudeContentRewriter,
+  type ClaudeRewriteConfig,
+} from "./infrastructure/claude/claude-content-rewriter";
 import {
   NUITEE_CONFIG,
   NuiteeClient,
@@ -43,6 +50,14 @@ export function nuiteeConfigFromEnv(): NuiteeConfig {
     currency: envs.NUITEE_CURRENCY.toUpperCase(),
     ratesTimeoutMs: envs.NUITEE_RATES_TIMEOUT_MS,
     requestTimeoutMs: envs.NUITEE_REQUEST_TIMEOUT_MS,
+  };
+}
+
+export function claudeRewriteConfigFromEnv(): ClaudeRewriteConfig {
+  return {
+    enabled: envs.CLAUDE_REWRITE_ENABLED,
+    model: envs.CLAUDE_REWRITE_MODEL,
+    timeoutMs: envs.CLAUDE_REWRITE_TIMEOUT_MS,
   };
 }
 
@@ -70,6 +85,7 @@ export function petFacilityConfigFromEnv(): PetFacilityConfig {
     LegacyDbModule,
     PaymentsModule,
     RoomsModule,
+    SharedAiModule,
   ],
   controllers: [ProviderAdminController],
   providers: [
@@ -80,6 +96,9 @@ export function petFacilityConfigFromEnv(): PetFacilityConfig {
     AccommodationProviderRegistry,
     { provide: PET_FACILITY_CONFIG, useFactory: petFacilityConfigFromEnv },
     PetFacilityResolver,
+    { provide: CLAUDE_REWRITE_CONFIG, useFactory: claudeRewriteConfigFromEnv },
+    ClaudeContentRewriter,
+    { provide: CONTENT_REWRITER, useExisting: ClaudeContentRewriter },
     ProviderAdminService,
     ProviderSiteDeletionService,
     ProviderRoomImportService,

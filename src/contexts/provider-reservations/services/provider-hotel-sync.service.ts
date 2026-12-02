@@ -6,11 +6,11 @@ import { In, Repository } from "typeorm";
 
 import { readPetsSnapshot } from "../../providers/admin/domain/provider-import";
 import { ProviderNotFoundError } from "../../providers/domain/provider.errors";
+import { ROOM_IMPORT_MODE } from "../../providers/domain/provider-room-import";
 import {
   PROVIDER_PROPERTY_STATUS,
   ProviderPropertyEntity,
 } from "../../providers/entities/provider-property.entity";
-import { ROOM_IMPORT_MODE } from "../../providers/domain/provider-room-import";
 import { AccommodationProviderRegistry } from "../../providers/services/accommodation-provider.registry";
 import { ProviderRoomImportService } from "../../providers/services/provider-room-import.service";
 import { ProviderNotifierService } from "./provider-notifier.service";
@@ -39,6 +39,7 @@ const CONTENT_EXTRA_KEYS = [
   "linked_by",
   "images_imported_at",
   "images_imported_count",
+  "v4p_rewrite",
 ] as const;
 
 /**

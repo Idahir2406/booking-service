@@ -1,3 +1,4 @@
+import type { ContentRewriteSnapshot } from "../../domain/content-rewriter.port";
 import type {
   ProviderHotel,
   ProviderPetPolicy,
@@ -224,6 +225,8 @@ export interface ContentSnapshotExtras {
   /** Photos stay remote until admino downloads them (web owns the files). */
   images_imported_at: string | null;
   images_imported_count: number;
+  /** Claude paraphrase of the descriptions at import/link (absent = none). */
+  v4p_rewrite?: ContentRewriteSnapshot;
 }
 
 export type ContentSnapshot = ProviderHotel & ContentSnapshotExtras;

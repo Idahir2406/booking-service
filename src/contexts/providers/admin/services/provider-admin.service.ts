@@ -2,12 +2,12 @@ import type {
   ProviderHotel,
   ProviderHotelSummary,
 } from "../../domain/provider.types";
+import type { RoomImportResult } from "../../services/provider-room-import.service";
 import type {
   DuplicateCandidate,
   DuplicateMatch,
   GeoPoint,
 } from "../domain/duplicate-detection";
-import type { RoomImportResult } from "../../services/provider-room-import.service";
 import type {
   ImagesImportedDto,
   ImportProviderHotelDto,
@@ -23,6 +23,7 @@ import {
   BadRequestException,
   ConflictException,
   HttpException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
@@ -52,16 +53,28 @@ import {
   sanitizeRichText,
 } from "../../../site-wizard/utils/site-content.utils";
 import {
+  SHORT_DESCRIPTION_MAX,
+  truncatePlain,
+} from "../../domain/content-rewrite";
+import {
+  CONTENT_REWRITER,
+  type ContentRewriter,
+  type ContentRewriteResult,
+  type ContentRewriteStatus,
+  skippedRewrite,
+  toRewriteSnapshot,
+} from "../../domain/content-rewriter.port";
+import {
   ProviderError,
   ProviderNotFoundError,
 } from "../../domain/provider.errors";
 import { PROVIDER_NAME } from "../../domain/provider.types";
+import { ROOM_IMPORT_MODE } from "../../domain/provider-room-import";
 import {
   PROVIDER_PROPERTY_STATUS,
   ProviderPropertyEntity,
   type ProviderPropertyStatus,
 } from "../../entities/provider-property.entity";
-import { ROOM_IMPORT_MODE } from "../../domain/provider-room-import";
 import { AccommodationProviderRegistry } from "../../services/accommodation-provider.registry";
 import { ProviderRoomImportService } from "../../services/provider-room-import.service";
 import {
@@ -100,7 +113,6 @@ const PROVIDER = PROVIDER_NAME.NUITEE;
 const SEARCH_DEFAULT_LIMIT = 25;
 const SEARCH_DEFAULT_RADIUS_M = 5000;
 const MAX_DUPLICATE_CANDIDATES = 5000;
-const SHORT_DESCRIPTION_MAX = 300;
 const SUGGESTED_POBLACIONES = 5;
 const POBLACION_SEARCH_RADIUS_DEG = 0.5;
 const CONTENT_ROW_LOCK = "FOR UPDATE";
@@ -239,6 +251,9 @@ export class ProviderAdminService {
     private readonly invitationRepository?: Repository<ProviderHostInvitationEntity>,
     @Optional()
     private readonly roomImport?: ProviderRoomImportService,
+    @Optional()
+    @Inject(CONTENT_REWRITER)
+    private readonly rewriter?: ContentRewriter,
   ) {}
 
   // ---------------------------------------------------------------- search
@@ -361,6 +376,8 @@ export class ProviderAdminService {
     images_pending: number;
     /** Rooms copied from the provider (null = not attempted / failed). */
     rooms?: RoomImportResult | null;
+    /** Claude paraphrase of the descriptions (absent = not attempted). */
+    rewrite_status?: ContentRewriteStatus;
   }> {
     await this.assertHotelFree(dto.hotel_id);
     const hotel = await this.fetchHotel(dto.hotel_id);
@@ -395,6 +412,8 @@ export class ProviderAdminService {
       });
     }
 
+    // Outside the transaction (slow external call); never throws.
+    const rewrite = await this.rewriteContent(hotel, { includeHotel: true });
     const now = new Date();
     const result = await this.legacyDb.transaction(async manager => {
       // Re-check inside the transaction (two admins importing at once).
@@ -409,7 +428,7 @@ export class ProviderAdminService {
         poblacion,
         tipsite: dto.tipsite ?? "",
       });
-      await this.insertContent(manager, siteId, hotel);
+      await this.insertContent(manager, siteId, hotel, rewrite);
       await this.removeDelisted(manager, hotel.id, siteId);
       await manager.getRepository(ProviderPropertyEntity).insert({
         provider: PROVIDER,
@@ -422,6 +441,7 @@ export class ProviderAdminService {
           previous_profile_mode: LEGACY_PROFILE_MODE.LEGACY,
           linked_at: now.toISOString(),
           linked_by: actor?.name ?? null,
+          v4p_rewrite: toRewriteSnapshot(rewrite, now),
         }),
         last_synced_at: now,
       });
@@ -434,8 +454,10 @@ export class ProviderAdminService {
     const rooms = await this.importRoomsSafely(result.siteId, {
       hotel,
       tipsite: dto.tipsite ?? null,
+      rewrittenDescriptions: rewrite.roomDescriptions,
     });
     return {
+      rewrite_status: rewrite.status,
       imported: true,
       site_id: result.siteId,
       alias: result.alias,
@@ -460,6 +482,8 @@ export class ProviderAdminService {
     status: ProviderPropertyStatus | null;
     previous_profile_mode: string | null;
     rooms?: RoomImportResult | null;
+    /** Claude paraphrase of the room descriptions (absent = not attempted). */
+    rewrite_status?: ContentRewriteStatus;
   }> {
     const site = await this.findSite(dto.site_id);
     await this.assertSiteFree(site.id);
@@ -482,6 +506,11 @@ export class ProviderAdminService {
       };
     }
 
+    // Case B keeps the site texts (SEO): only rooms that will be created are
+    // paraphrased, i.e. when the site has no rooms yet.
+    const rewrite = (await this.siteHasRooms(site.id))
+      ? skippedRewrite("site_has_rooms")
+      : await this.rewriteContent(hotel, { includeHotel: false });
     const now = new Date();
     const previous = await this.legacyDb.transaction(async manager => {
       const locked = await this.lockSite(manager, site.id);
@@ -506,6 +535,7 @@ export class ProviderAdminService {
           previous_profile_mode: previousMode,
           linked_at: now.toISOString(),
           linked_by: actor?.name ?? null,
+          v4p_rewrite: toRewriteSnapshot(rewrite, now),
         }),
         last_synced_at: now,
       });
@@ -517,9 +547,13 @@ export class ProviderAdminService {
     );
     // Case B: rooms only when the site has none (never mixed with own rooms;
     // the import plan skips sites with their own rooms).
-    const rooms = await this.importRoomsSafely(site.id, { hotel });
+    const rooms = await this.importRoomsSafely(site.id, {
+      hotel,
+      rewrittenDescriptions: rewrite.roomDescriptions,
+    });
     return {
       rooms,
+      rewrite_status: rewrite.status,
       linked: true,
       requires_confirmation: false,
       future_internal_reservations: futureInternal,
@@ -602,7 +636,8 @@ export class ProviderAdminService {
     dto: RoomImagesImportedDto,
   ): Promise<ProviderSiteDetailView> {
     await this.findProperty(siteId);
-    const repository = this.propertyRepository.manager.getRepository(RoomEntity);
+    const repository =
+      this.propertyRepository.manager.getRepository(RoomEntity);
     const room = await repository.findOne({
       where: { id: roomId, site_id: siteId },
     });
@@ -612,7 +647,9 @@ export class ProviderAdminService {
     const files = dto.files.map(file => file.trim());
     const slot = (index: number): string | undefined => {
       const file = files[index];
-      return file === undefined || file === "" ? (null as unknown as undefined) : file;
+      return file === undefined || file === ""
+        ? (null as unknown as undefined)
+        : file;
     };
     await repository.update(roomId, {
       image1: slot(0),
@@ -626,7 +663,11 @@ export class ProviderAdminService {
 
   private async importRoomsSafely(
     siteId: number,
-    options: { hotel: ProviderHotel; tipsite?: string | null },
+    options: {
+      hotel: ProviderHotel;
+      tipsite?: string | null;
+      rewrittenDescriptions?: ReadonlyMap<string, string>;
+    },
   ): Promise<RoomImportResult | null> {
     if (!this.roomImport) {
       return null;
@@ -636,6 +677,7 @@ export class ProviderAdminService {
         mode: ROOM_IMPORT_MODE.IMPORT,
         hotel: options.hotel,
         tipsite: options.tipsite ?? null,
+        rewrittenDescriptions: options.rewrittenDescriptions,
       });
     } catch (error) {
       // The profile is linked anyway: the admin re-runs rooms/import.
@@ -653,14 +695,14 @@ export class ProviderAdminService {
     if (siteIds.length === 0) {
       return map;
     }
-    const rows = (await this.propertyRepository.manager
+    const rows = await this.propertyRepository.manager
       .getRepository(RoomEntity)
       .createQueryBuilder("r")
       .select("r.site_id", "site_id")
       .addSelect("COUNT(*)", "total")
       .where("r.site_id IN (:...ids)", { ids: [...siteIds] })
       .groupBy("r.site_id")
-      .getRawMany()) as { site_id: number | string; total: number | string }[];
+      .getRawMany();
     for (const row of rows) {
       map.set(Number(row.site_id), Number(row.total));
     }
@@ -670,7 +712,10 @@ export class ProviderAdminService {
   private async siteRooms(siteId: number): Promise<ProviderSiteRoomView[]> {
     const rooms = await this.propertyRepository.manager
       .getRepository(RoomEntity)
-      .find({ where: { site_id: siteId }, order: { sort_order: "ASC", id: "ASC" } });
+      .find({
+        where: { site_id: siteId },
+        order: { sort_order: "ASC", id: "ASC" },
+      });
     return rooms.map(room => ({
       id: room.id,
       name: room.name,
@@ -679,8 +724,15 @@ export class ProviderAdminService {
       max_guests: Number(room.max_guests),
       provider_room_id: room.provider_room_id ?? null,
       photo_urls: room.provider_room_json?.photo_urls ?? [],
-      images: [room.image1, room.image2, room.image3, room.image4, room.image5]
-        .filter((file): file is string => typeof file === "string" && file !== ""),
+      images: [
+        room.image1,
+        room.image2,
+        room.image3,
+        room.image4,
+        room.image5,
+      ].filter(
+        (file): file is string => typeof file === "string" && file !== "",
+      ),
       image1: room.image1 || null,
       image2: room.image2 || null,
       image3: room.image3 || null,
@@ -1311,18 +1363,53 @@ export class ProviderAdminService {
     return id;
   }
 
-  /** jsites2 descriptions (short = plain text, long = whitelisted HTML). */
+  /**
+   * Claude paraphrase (Spanish) of the hotel and/or room descriptions. Never
+   * throws: without a rewriter or on failure the original text is used.
+   */
+  private async rewriteContent(
+    hotel: ProviderHotel,
+    options: { includeHotel: boolean },
+  ): Promise<ContentRewriteResult> {
+    if (!this.rewriter) {
+      return skippedRewrite("not_configured");
+    }
+    const result = await this.rewriter.rewrite({
+      hotelName: hotel.name,
+      city: hotel.address.city,
+      hotelDescription: options.includeHotel ? hotel.description : null,
+      rooms: hotel.rooms.map(room => ({
+        id: room.id,
+        name: room.name,
+        description: room.description,
+      })),
+    });
+    this.logger.log(
+      `Content rewrite ${result.status} for ${PROVIDER} hotel ${hotel.id}${result.error ? ` (${result.error})` : ""}`,
+    );
+    return result;
+  }
+
+  private async siteHasRooms(siteId: number): Promise<boolean> {
+    const counts = await this.roomCounts([siteId]);
+    return (counts.get(siteId) ?? 0) > 0;
+  }
+
+  /**
+   * jsites2 descriptions (short = plain text, long = whitelisted HTML). The
+   * Claude paraphrase wins when present; else the provider text.
+   */
   private async insertContent(
     manager: EntityManager,
     siteId: number,
     hotel: ProviderHotel,
+    rewrite?: ContentRewriteResult,
   ): Promise<void> {
-    const plain = htmlToPlainText(hotel.description);
     const short =
-      plain.length > SHORT_DESCRIPTION_MAX
-        ? `${plain.slice(0, SHORT_DESCRIPTION_MAX - 1).replace(/\s+\S*$/, "")}…`
-        : plain;
-    const long = sanitizeRichText(hotel.description);
+      rewrite?.shortDescription ??
+      truncatePlain(htmlToPlainText(hotel.description), SHORT_DESCRIPTION_MAX);
+    const long =
+      rewrite?.longDescription ?? sanitizeRichText(hotel.description);
     await this.legacyDb.query(
       `INSERT INTO ${legacyTableSql(LEGACY_TABLE.SITES2)}
          (customer, idback, description1_l1, description2_l1)

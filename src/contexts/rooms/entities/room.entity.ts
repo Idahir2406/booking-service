@@ -35,6 +35,11 @@ export interface ProviderRoomSnapshot {
   amenities: string[];
   /** Main photo first (hd when given), max ~20. */
   photo_urls: string[];
+  /**
+   * rooms.description holds a V4P paraphrase (Claude) of `description`: the
+   * provider sync keeps it instead of restoring the provider text.
+   */
+  description_rewritten?: boolean;
 }
 
 @Entity("rooms")

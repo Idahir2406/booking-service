@@ -48,6 +48,10 @@ import { ProviderManagedGuard } from "../guards/provider-managed.guard";
 import { ProviderManagedSiteService } from "../services/provider-managed-site.service";
 import { SiteBookingSettingsWizardService } from "../services/site-booking-settings-wizard.service";
 import { SiteContentWizardService } from "../services/site-content-wizard.service";
+import {
+  type GeneratedDescription,
+  SiteDescriptionGeneratorService,
+} from "../services/site-description-generator.service";
 import { SiteDogPolicyWizardService } from "../services/site-dog-policy-wizard.service";
 import { SiteReviewWizardService } from "../services/site-review-wizard.service";
 import { SiteServicesWizardService } from "../services/site-services-wizard.service";
@@ -87,6 +91,7 @@ export class SiteWizardController {
     private readonly siteDogPolicyWizardService: SiteDogPolicyWizardService,
     private readonly siteServicesWizardService: SiteServicesWizardService,
     private readonly siteContentWizardService: SiteContentWizardService,
+    private readonly siteDescriptionGenerator: SiteDescriptionGeneratorService,
     private readonly siteBookingSettingsWizardService: SiteBookingSettingsWizardService,
     private readonly siteReviewWizardService: SiteReviewWizardService,
     private readonly siteAuditService: SiteAuditService,
@@ -431,6 +436,21 @@ export class SiteWizardController {
         auditableContent(await this.siteContentWizardService.get(siteId)),
       () => this.siteContentWizardService.update(siteId, body),
     );
+  }
+
+  /**
+   * "Generar con IA": Claude draft of both descriptions from steps 1-4 (body:
+   * { user_id?, description_short?, description_long? } = current texts as
+   * notes). Not saved: the page fills the fields and autosaves. 429 over the
+   * per-site limits, 422 without name/town, 503 when Claude fails.
+   */
+  @Post(":siteId/content/generate")
+  @HttpCode(HttpStatus.OK)
+  generateContent(
+    @Param("siteId", ParseIntPipe) siteId: number,
+    @Body() body: unknown,
+  ): Promise<GeneratedDescription> {
+    return this.siteDescriptionGenerator.generate(siteId, body);
   }
 
   @Post(":siteId/content/confirm")

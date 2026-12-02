@@ -19,6 +19,28 @@ export const emailListSchema = z
 const envSchema = z.object({
   PORT: z.coerce.number().default(3000),
   PRODUCTION_PORT: z.coerce.number().default(3000),
+  CLAUDE_API_KEY: z.string(),
+  // --- Claude paraphrase of provider (Nuitee) descriptions at import time.
+  // "false" disables it (imports keep the original provider text).
+  CLAUDE_REWRITE_ENABLED: z
+    .string()
+    .default("true")
+    .transform(v => v === "true" || v === "1"),
+  CLAUDE_REWRITE_MODEL: z.string().min(1).default("claude-haiku-5-5"),
+  // Per attempt (1 retry). PHP admino waits up to 150 s for the import.
+  CLAUDE_REWRITE_TIMEOUT_MS: z.coerce.number().int().min(1000).default(40_000),
+  // --- Claude draft of the wizard step 5 descriptions ("Generar con IA").
+  CLAUDE_DESCRIPTION_ENABLED: z
+    .string()
+    .default("true")
+    .transform(v => v === "true" || v === "1"),
+  CLAUDE_DESCRIPTION_MODEL: z.string().min(1).default("claude-haiku-5-5"),
+  // Single attempt; PHP waits up to 40 s for the whole request.
+  CLAUDE_DESCRIPTION_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .min(1000)
+    .default(25_000),
   NODE_ENV: z
     .enum(["development", "production", "test"])
     .default("development"),

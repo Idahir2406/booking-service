@@ -167,6 +167,14 @@ export function htmlToPlainText(value: string | null | undefined): string {
     .trim();
 }
 
+/** Plain text cut at a word boundary with an ellipsis when longer than max. */
+export function truncatePlain(text: string, max: number): string {
+  if (text.length <= max) {
+    return text;
+  }
+  return `${text.slice(0, max - 1).replace(/\s+\S*$/, "")}…`;
+}
+
 /** Text between tags: keep entities, neutralize stray angle brackets. */
 function sanitizeText(text: string): string {
   return text.replaceAll("<", "&lt;").replaceAll(">", "&gt;");

@@ -150,9 +150,7 @@ export function pickSiteUnitId(
       return unit.id;
     }
   }
-  return (
-    active.find(unit => !unit.is_full_use)?.id ?? active[0]?.id ?? null
-  );
+  return active.find(unit => !unit.is_full_use)?.id ?? active[0]?.id ?? null;
 }
 
 export interface ExistingRoom {
@@ -165,6 +163,8 @@ export interface ExistingRoom {
   is_active: boolean;
   sort_order: number;
   host_edited_fields: readonly string[] | null;
+  /** provider_room_json.description_rewritten (V4P paraphrase kept). */
+  description_rewritten?: boolean;
 }
 
 export interface RoomCreatePlan {
@@ -206,6 +206,8 @@ export interface RoomImportPlanInput {
   prices: ReadonlyMap<string, number>;
   maxPets: number;
   catalog: readonly CatalogUnit[];
+  /** Paraphrased plain descriptions by provider room id (import time). */
+  rewrittenDescriptions?: ReadonlyMap<string, string>;
 }
 
 export interface RoomImportPlan {
@@ -216,6 +218,13 @@ export interface RoomImportPlan {
   deactivated: number[];
   /** Human lines for the admin (sync digest / import result). */
   changes: string[];
+}
+
+function withRewriteFlag(
+  snapshot: ProviderRoomSnapshot,
+  rewritten: boolean,
+): ProviderRoomSnapshot {
+  return rewritten ? { ...snapshot, description_rewritten: true } : snapshot;
 }
 
 function edited(room: ExistingRoom, field: string): boolean {
@@ -263,7 +272,9 @@ export function planRoomImport(input: RoomImportPlanInput): RoomImportPlan {
     seen.add(providerRoom.id);
     const snapshot = buildRoomSnapshot(providerRoom, input.provider);
     const name = (providerRoom.name ?? "").trim() || ROOM_NAME_FALLBACK;
-    const description = plainRoomDescription(providerRoom.description);
+    const rewritten = input.rewrittenDescriptions?.get(providerRoom.id);
+    const description =
+      rewritten ?? plainRoomDescription(providerRoom.description);
     const maxGuests = roomMaxGuests(providerRoom);
     const price = input.prices.get(providerRoom.id) ?? 0;
     const current = byProviderId.get(providerRoom.id);
@@ -283,7 +294,7 @@ export function planRoomImport(input: RoomImportPlanInput): RoomImportPlan {
         pricePerNight: priced ? price : 0,
         siteUnitId: pickSiteUnitId(input.catalog, maxGuests),
         sortOrder,
-        snapshot,
+        snapshot: withRewriteFlag(snapshot, rewritten !== undefined),
       });
       if (input.mode === ROOM_IMPORT_MODE.SYNC) {
         plan.changes.push(
@@ -301,8 +312,19 @@ export function planRoomImport(input: RoomImportPlanInput): RoomImportPlan {
     if (!edited(current, "name") && current.name !== name) {
       patch.name = name.slice(0, 255);
     }
-    if (!edited(current, "description") && current.description !== description) {
-      patch.description = description;
+    // A V4P paraphrase is kept until a newer paraphrase replaces it; the
+    // provider text never overwrites it (nor a host edit).
+    const keepsRewrite = current.description_rewritten === true;
+    let rewrittenNow = keepsRewrite;
+    if (!edited(current, "description")) {
+      if (rewritten !== undefined) {
+        rewrittenNow = true;
+        if (current.description !== rewritten) {
+          patch.description = rewritten;
+        }
+      } else if (!keepsRewrite && current.description !== description) {
+        patch.description = description;
+      }
     }
     if (current.max_guests !== maxGuests) {
       patch.max_guests = maxGuests;
@@ -323,7 +345,7 @@ export function planRoomImport(input: RoomImportPlanInput): RoomImportPlan {
       roomId: current.id,
       providerRoomId: providerRoom.id,
       patch,
-      snapshot,
+      snapshot: withRewriteFlag(snapshot, rewrittenNow),
     });
   }
 

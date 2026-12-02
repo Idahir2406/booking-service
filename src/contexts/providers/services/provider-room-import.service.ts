@@ -1,4 +1,7 @@
-import type { ProviderHotel, ProviderRateOffer } from "../domain/provider.types";
+import type {
+  ProviderHotel,
+  ProviderRateOffer,
+} from "../domain/provider.types";
 import type {
   CatalogUnit,
   ExistingRoom,
@@ -105,10 +108,15 @@ export class ProviderRoomImportService {
       /** Import tipsite CSV (case A); falls back to jsites1.tipsite. */
       tipsite?: string | null;
       now?: Date;
+      /** Paraphrased plain descriptions by provider room id (import). */
+      rewrittenDescriptions?: ReadonlyMap<string, string>;
     },
   ): Promise<RoomImportResult> {
     const property = await this.propertyRepository.findOne({
-      where: { site_id: siteId, status: Not(PROVIDER_PROPERTY_STATUS.DELISTED) },
+      where: {
+        site_id: siteId,
+        status: Not(PROVIDER_PROPERTY_STATUS.DELISTED),
+      },
     });
     if (!property) {
       throw new NotFoundException({
@@ -135,7 +143,11 @@ export class ProviderRoomImportService {
         siteId,
         options.tipsite ?? null,
       );
-      const settings = await this.ensureSiteSettings(manager, siteId, tipsiteId);
+      const settings = await this.ensureSiteSettings(
+        manager,
+        siteId,
+        tipsiteId,
+      );
       const catalog = await this.loadCatalog(
         manager,
         settings?.main_tipsite_id ?? tipsiteId,
@@ -158,11 +170,14 @@ export class ProviderRoomImportService {
             is_active: Boolean(room.is_active),
             sort_order: Number(room.sort_order ?? 0),
             host_edited_fields: room.host_edited_fields ?? null,
+            description_rewritten:
+              room.provider_room_json?.description_rewritten === true,
           }),
         ),
         prices,
         maxPets: roomMaxPetsFor(settings) ?? DEFAULT_ROOM_MAX_PETS,
         catalog,
+        rewrittenDescriptions: options.rewrittenDescriptions,
       });
       if (plan.skipped) {
         return { plan, total: existing.length };
@@ -280,10 +295,11 @@ export class ProviderRoomImportService {
     }
     const currency = envs.CURRENCY.toUpperCase();
     const matched = matchOffersToRooms(
-      offers.filter(
-        offer => (offer.currency ?? "").toUpperCase() === currency,
-      ),
-      hotel.rooms.map(room => ({ providerRoomId: room.id, names: [room.name] })),
+      offers.filter(offer => (offer.currency ?? "").toUpperCase() === currency),
+      hotel.rooms.map(room => ({
+        providerRoomId: room.id,
+        names: [room.name],
+      })),
     );
     const markupRate = await this.settings.get("provider_markup_rate");
     for (const room of hotel.rooms) {
