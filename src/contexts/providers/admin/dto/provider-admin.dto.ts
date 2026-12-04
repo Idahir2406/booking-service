@@ -250,6 +250,18 @@ export class ImagesImportedDto {
   @Min(0)
   @Max(35)
   count!: number;
+
+  /**
+   * Case B append mode: file names web appended to the jsites2 slots
+   * (content_snapshot.v4p_appended_images, removed on unlink).
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(35)
+  @IsString({ each: true })
+  @MaxLength(255, { each: true })
+  @Matches(/^[A-Za-z0-9._-]+$/, { each: true })
+  files?: string[];
 }
 
 /**

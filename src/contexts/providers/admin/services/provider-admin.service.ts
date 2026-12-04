@@ -32,7 +32,7 @@ import {
   UnprocessableEntityException,
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { EntityManager, In, Not, Repository } from "typeorm";
+import { EntityManager, In, IsNull, Not, Repository } from "typeorm";
 
 import {
   type InvitationSummary,
@@ -107,7 +107,26 @@ import {
   toPreviousProfileMode,
   uniqueSlug,
 } from "../domain/provider-import";
+import {
+  checkLinkDistance,
+  descriptionGaps,
+  isEmptyLegacyText,
+  isLinkableProfileMode,
+  LINK_FILL_TABLE,
+  LINK_MAX_DISTANCE_M,
+  type LegacyDerivedColumns,
+  type LinkCurrentValues,
+  type LinkFill,
+  type LinkProviderValues,
+  mergeAppendedImages,
+  planLinkFillRevert,
+  planLinkGapFill,
+  readAppendedImages,
+  readLinkFills,
+  readPreviousDerived,
+} from "../domain/provider-link";
 import { PetFacilityResolver } from "./pet-facility.resolver";
+import { ProviderSiteDeletionService } from "./provider-site-deletion.service";
 
 const PROVIDER = PROVIDER_NAME.NUITEE;
 const SEARCH_DEFAULT_LIMIT = 25;
@@ -153,6 +172,19 @@ interface PoblacionRow {
 interface CountRow {
   total: number | string;
 }
+
+/** Fillable columns of the profile + the jsites2 row id (null = no row). */
+interface LinkValuesRow extends LinkCurrentValues {
+  sites2_id: number | null;
+}
+
+interface LinkRoomsCleanup {
+  deleted: number;
+  deactivated: number;
+  photo_files: string[];
+}
+
+const SAFE_COLUMN = /^[a-z0-9_]+$/;
 
 export interface SearchHotelView {
   id: string;
@@ -201,6 +233,8 @@ export interface ProviderSiteView {
   claimed: boolean;
   /** v4p rooms of the site (provider rooms + any own room). */
   rooms_count: number;
+  /** Case B: jsites2 photo files appended from the provider (idempotency). */
+  appended_images: string[];
 }
 
 export interface ProviderSiteRoomView {
@@ -254,6 +288,8 @@ export class ProviderAdminService {
     @Optional()
     @Inject(CONTENT_REWRITER)
     private readonly rewriter?: ContentRewriter,
+    @Optional()
+    private readonly deletion?: ProviderSiteDeletionService,
   ) {}
 
   // ---------------------------------------------------------------- search
@@ -482,14 +518,21 @@ export class ProviderAdminService {
     status: ProviderPropertyStatus | null;
     previous_profile_mode: string | null;
     rooms?: RoomImportResult | null;
-    /** Claude paraphrase of the room descriptions (absent = not attempted). */
+    /** Claude paraphrase of the descriptions (absent = not attempted). */
     rewrite_status?: ContentRewriteStatus;
+    /** Empty V4P columns filled with provider data (never overwritten). */
+    filled_fields?: string[];
+    /** Profile <-> hotel distance (null = profile without coordinates). */
+    distance_m?: number | null;
   }> {
     const site = await this.findSite(dto.site_id);
+    this.assertLinkableMode(site.profile_mode);
     await this.assertSiteFree(site.id);
     await this.assertHotelFree(dto.hotel_id);
     const hotel = await this.fetchHotel(dto.hotel_id);
     this.assertEligible(hotel, dto.force_pets_review);
+    const current = await this.linkValues(site.id);
+    const distance = this.assertLinkDistance(current, hotel);
 
     const futureInternal = await this.countFutureReservations(
       site.id,
@@ -506,17 +549,37 @@ export class ProviderAdminService {
       };
     }
 
-    // Case B keeps the site texts (SEO): only rooms that will be created are
-    // paraphrased, i.e. when the site has no rooms yet.
-    const rewrite = (await this.siteHasRooms(site.id))
-      ? skippedRewrite("site_has_rooms")
-      : await this.rewriteContent(hotel, { includeHotel: false });
+    // Case B keeps the site texts (SEO): the hotel description is paraphrased
+    // only when a V4P description is empty (gap fill), and rooms only when
+    // they will be created (the site has none yet).
+    const hasRooms = await this.siteHasRooms(site.id);
+    const gaps = descriptionGaps(current);
+    const fillsText =
+      (gaps.short || gaps.long) && !isEmptyLegacyText(hotel.description);
+    const rewrite =
+      hasRooms && !fillsText
+        ? skippedRewrite("site_has_rooms")
+        : await this.rewriteContent(hotel, {
+            includeHotel: fillsText,
+            includeRooms: !hasRooms,
+          });
     const now = new Date();
-    const previous = await this.legacyDb.transaction(async manager => {
+    const linked = await this.legacyDb.transaction(async manager => {
       const locked = await this.lockSite(manager, site.id);
+      this.assertLinkableMode(locked.profile_mode);
       await this.assertSiteFree(site.id, manager);
       await this.assertHotelFree(hotel.id, manager);
       const previousMode = toPreviousProfileMode(locked.profile_mode);
+      // Gap fill on the locked values (never overwrites a V4P value).
+      const lockedValues = await this.linkValues(site.id, manager);
+      const fills = planLinkGapFill(
+        lockedValues,
+        this.linkProviderValues(hotel, rewrite),
+      );
+      await this.writeLinkFills(manager, site.id, lockedValues.sites2_id, fills);
+      const previousDerived = hasRooms
+        ? undefined
+        : await this.legacyDerived(manager, site.id);
       await this.legacyDb.query(
         `UPDATE ${legacyTableSql(LEGACY_TABLE.SITES1)}
          SET profile_mode = ? WHERE id = ? AND customer = ?`,
@@ -536,14 +599,17 @@ export class ProviderAdminService {
           linked_at: now.toISOString(),
           linked_by: actor?.name ?? null,
           v4p_rewrite: toRewriteSnapshot(rewrite, now),
+          v4p_filled: fills,
+          v4p_appended_images: [],
+          ...(previousDerived ? { v4p_previous_derived: previousDerived } : {}),
         }),
         last_synced_at: now,
       });
-      return previousMode;
+      return { previousMode, fills };
     });
 
     this.logger.log(
-      `Linked ${PROVIDER} hotel ${hotel.id} to site ${site.id} (was ${previous}; ${futureInternal} future internal reservations)`,
+      `Linked ${PROVIDER} hotel ${hotel.id} to site ${site.id} (was ${linked.previousMode}; ${futureInternal} future internal reservations; distance ${distance.distance_m ?? "?"} m; filled ${linked.fills.map(fill => fill.column).join(",") || "-"})`,
     );
     // Case B: rooms only when the site has none (never mixed with own rooms;
     // the import plan skips sites with their own rooms).
@@ -559,7 +625,157 @@ export class ProviderAdminService {
       future_internal_reservations: futureInternal,
       site_id: site.id,
       status: PROVIDER_PROPERTY_STATUS.DRAFT,
-      previous_profile_mode: previous,
+      previous_profile_mode: linked.previousMode,
+      filled_fields: linked.fills.map(fill => fill.column),
+      distance_m: distance.distance_m,
+    };
+  }
+
+  private assertLinkableMode(mode: string | null): void {
+    if (!isLinkableProfileMode(mode)) {
+      throw new ConflictException({
+        code: PROVIDER_ADMIN_ERROR.SITE_NOT_LEGACY,
+        message: `Solo se pueden vincular fichas en modo legacy (esta está en modo ${mode}).`,
+      });
+    }
+  }
+
+  private assertLinkDistance(
+    current: LinkCurrentValues,
+    hotel: ProviderHotel,
+  ): ReturnType<typeof checkLinkDistance> {
+    const distance = checkLinkDistance(current, hotel);
+    if (!distance.allowed) {
+      const km = Math.round((distance.distance_m ?? 0) / 100) / 10;
+      throw new UnprocessableEntityException({
+        code: PROVIDER_ADMIN_ERROR.SITE_TOO_FAR,
+        message: `La ficha está a ${km} km del hotel (máximo ${LINK_MAX_DISTANCE_M / 1000} km): no parece el mismo alojamiento.`,
+        distance_m: distance.distance_m,
+      });
+    }
+    return distance;
+  }
+
+  /** geolat/geolng (jsites1) + descriptions of the first jsites2 row. */
+  private async linkValues(
+    siteId: number,
+    manager?: EntityManager,
+  ): Promise<LinkValuesRow> {
+    const lock = manager ? ` ${CONTENT_ROW_LOCK}` : "";
+    const site = await this.legacyDb.queryOne<{
+      geolat: string | null;
+      geolng: string | null;
+    }>(
+      `SELECT geolat, geolng FROM ${legacyTableSql(LEGACY_TABLE.SITES1)}
+       WHERE id = ? AND customer = ?${lock}`,
+      [siteId, LEGACY_CUSTOMER],
+      manager,
+    );
+    const content = await this.legacyDb.queryOne<{
+      id: number;
+      description1_l1: string | null;
+      description2_l1: string | null;
+    }>(
+      `SELECT id, description1_l1, description2_l1
+       FROM ${legacyTableSql(LEGACY_TABLE.SITES2)}
+       WHERE customer = ? AND idback = ? ORDER BY id ASC LIMIT 1${lock}`,
+      [LEGACY_CUSTOMER, siteId],
+      manager,
+    );
+    return {
+      geolat: site?.geolat ?? null,
+      geolng: site?.geolng ?? null,
+      description1_l1: content?.description1_l1 ?? null,
+      description2_l1: content?.description2_l1 ?? null,
+      sites2_id: content ? Number(content.id) : null,
+    };
+  }
+
+  /** Provider values mapped exactly like case A (insertSite/insertContent). */
+  private linkProviderValues(
+    hotel: ProviderHotel,
+    rewrite: ContentRewriteResult,
+  ): LinkProviderValues {
+    const hasText = !isEmptyLegacyText(hotel.description);
+    const short =
+      rewrite.shortDescription ??
+      truncatePlain(htmlToPlainText(hotel.description), SHORT_DESCRIPTION_MAX);
+    const long = rewrite.longDescription ?? sanitizeRichText(hotel.description);
+    const point = toGeoPoint(hotel.latitude, hotel.longitude);
+    return {
+      geolat: point ? formatCoordinate(point.latitude) : null,
+      geolng: point ? formatCoordinate(point.longitude) : null,
+      description1_l1: hasText && short !== "" ? escapeHtmlText(short) : null,
+      description2_l1: hasText && long !== "" ? long : null,
+    };
+  }
+
+  /** Writes planned fills (jsites2 row created when the profile has none). */
+  private async writeLinkFills(
+    manager: EntityManager,
+    siteId: number,
+    sites2Id: number | null,
+    fills: readonly LinkFill[],
+  ): Promise<void> {
+    const byTable = (table: string) =>
+      fills.filter(
+        fill => fill.table === table && SAFE_COLUMN.test(fill.column),
+      );
+    const sites1 = byTable(LINK_FILL_TABLE.SITES1);
+    if (sites1.length > 0) {
+      await this.legacyDb.query(
+        `UPDATE ${legacyTableSql(LEGACY_TABLE.SITES1)}
+         SET ${sites1.map(fill => `\`${fill.column}\` = ?`).join(", ")}
+         WHERE id = ? AND customer = ?`,
+        [...sites1.map(fill => fill.value), siteId, LEGACY_CUSTOMER],
+        manager,
+      );
+    }
+    const sites2 = byTable(LINK_FILL_TABLE.SITES2);
+    if (sites2.length === 0) {
+      return;
+    }
+    if (sites2Id === null) {
+      await this.legacyDb.query(
+        `INSERT INTO ${legacyTableSql(LEGACY_TABLE.SITES2)}
+           (customer, idback, ${sites2.map(fill => `\`${fill.column}\``).join(", ")})
+         VALUES (?, ?, ${sites2.map(() => "?").join(", ")})`,
+        [LEGACY_CUSTOMER, siteId, ...sites2.map(fill => fill.value)],
+        manager,
+      );
+      return;
+    }
+    await this.legacyDb.query(
+      `UPDATE ${legacyTableSql(LEGACY_TABLE.SITES2)}
+       SET ${sites2.map(fill => `\`${fill.column}\` = ?`).join(", ")}
+       WHERE id = ? AND customer = ?`,
+      [...sites2.map(fill => fill.value), sites2Id, LEGACY_CUSTOMER],
+      manager,
+    );
+  }
+
+  /** jsites1 precio/capacity/rooms/baños (the room import rewrites them). */
+  private async legacyDerived(
+    manager: EntityManager,
+    siteId: number,
+  ): Promise<LegacyDerivedColumns | undefined> {
+    const row = await this.legacyDb.queryOne<Record<string, unknown>>(
+      `SELECT precio, capacity, rooms, \`baños\` AS banos
+       FROM ${legacyTableSql(LEGACY_TABLE.SITES1)}
+       WHERE id = ? AND customer = ?`,
+      [siteId, LEGACY_CUSTOMER],
+      manager,
+    );
+    if (!row) {
+      return undefined;
+    }
+    const text = (value: unknown): string =>
+      value === null || value === undefined ? "" : String(value);
+    return {
+      precio: text(row.precio),
+      capacity: text(row.capacity),
+      rooms: text(row.rooms),
+      banos: text(row.banos),
     };
   }
 
@@ -870,6 +1086,15 @@ export class ProviderAdminService {
     requires_confirmation: boolean;
     future_provider_reservations: number;
     restored_profile_mode: string | null;
+    /** Case B: filled columns cleared (still equal to the provider value). */
+    reverted_fields?: string[];
+    /** Case B: jsites2 files appended from the provider (web removes them). */
+    v4p_appended_images?: string[];
+    /** Case B: rooms created by the link deleted / deactivated (reservations). */
+    rooms_deleted?: number;
+    rooms_deactivated?: number;
+    /** rooms.image1..5 of the deleted rooms (web deletes images/jrooms/). */
+    room_photo_files?: string[];
   }> {
     const property = await this.findProperty(siteId);
     const futureProvider = await this.countFutureReservations(
@@ -886,7 +1111,7 @@ export class ProviderAdminService {
     }
     const extras = readContentExtras(property.content_snapshot);
     const restored = extras.previous_profile_mode;
-    await this.legacyDb.transaction(async manager => {
+    const result = await this.legacyDb.transaction(async manager => {
       const site = await this.lockSite(manager, siteId);
       if (site.profile_mode === LEGACY_PROFILE_MODE.PROVIDER) {
         await this.legacyDb.query(
@@ -899,20 +1124,151 @@ export class ProviderAdminService {
       // An imported profile has no host behind it: hide it.
       if (extras.origin === PROPERTY_ORIGIN.IMPORT) {
         await this.setSiteActive(manager, siteId, false);
+        await manager
+          .getRepository(ProviderPropertyEntity)
+          .update(property.id, { status: PROVIDER_PROPERTY_STATUS.DELISTED });
+        return null;
       }
-      await manager
-        .getRepository(ProviderPropertyEntity)
-        .update(property.id, { status: PROVIDER_PROPERTY_STATUS.DELISTED });
+      // Case B: undo what the link added to the existing profile.
+      const fresh = await this.findProperty(siteId, manager);
+      const snapshot = fresh.content_snapshot;
+      const reverted = await this.revertLinkFills(
+        manager,
+        siteId,
+        readLinkFills(snapshot),
+      );
+      const appended = readAppendedImages(snapshot);
+      const rooms = await this.cleanupLinkRooms(
+        manager,
+        siteId,
+        readPreviousDerived(snapshot),
+      );
+      const content =
+        typeof snapshot === "object" && snapshot !== null
+          ? (snapshot as Record<string, unknown>)
+          : {};
+      await manager.getRepository(ProviderPropertyEntity).update(fresh.id, {
+        status: PROVIDER_PROPERTY_STATUS.DELISTED,
+        // Cleared so a second unlink does not repeat the revert.
+        content_snapshot: {
+          ...content,
+          v4p_filled: [],
+          v4p_appended_images: [],
+          v4p_unlinked_at: new Date().toISOString(),
+          v4p_unlink_reverted: reverted,
+          v4p_unlink_removed_images: appended,
+        },
+      });
+      return { reverted, appended, rooms };
     });
     this.logger.log(
-      `Unlinked provider site ${siteId} -> ${restored} (${actor?.name ?? "admino"}; ${futureProvider} future provider reservations)`,
+      `Unlinked provider site ${siteId} -> ${restored} (${actor?.name ?? "admino"}; ${futureProvider} future provider reservations${result ? `; reverted ${result.reverted.join(",") || "-"}; rooms -${result.rooms.deleted} off ${result.rooms.deactivated}; images ${result.appended.length}` : ""})`,
     );
     return {
       unlinked: true,
       requires_confirmation: false,
       future_provider_reservations: futureProvider,
       restored_profile_mode: restored,
+      ...(result
+        ? {
+            reverted_fields: result.reverted,
+            v4p_appended_images: result.appended,
+            rooms_deleted: result.rooms.deleted,
+            rooms_deactivated: result.rooms.deactivated,
+            room_photo_files: result.rooms.photo_files,
+          }
+        : {}),
     };
+  }
+
+  /** Clears filled columns whose value is still the one the link wrote. */
+  private async revertLinkFills(
+    manager: EntityManager,
+    siteId: number,
+    fills: readonly LinkFill[],
+  ): Promise<string[]> {
+    if (fills.length === 0) {
+      return [];
+    }
+    const values = await this.linkValues(siteId, manager);
+    const current: Record<string, unknown> = {
+      [`${LINK_FILL_TABLE.SITES1}.geolat`]: values.geolat,
+      [`${LINK_FILL_TABLE.SITES1}.geolng`]: values.geolng,
+      [`${LINK_FILL_TABLE.SITES2}.description1_l1`]: values.description1_l1,
+      [`${LINK_FILL_TABLE.SITES2}.description2_l1`]: values.description2_l1,
+    };
+    const reverts = planLinkFillRevert(fills, current).filter(
+      fill => fill.table !== LINK_FILL_TABLE.SITES2 || values.sites2_id !== null,
+    );
+    await this.writeLinkFills(manager, siteId, values.sites2_id, reverts);
+    return reverts.map(fill => fill.column);
+  }
+
+  /**
+   * Rooms the link created (provider_room_id set; case B only imports rooms
+   * when the site had none): deleted when they have no reservations, else
+   * deactivated (money history is never deleted). Then jsites1
+   * precio/capacity/rooms/baños: the stored pre-link values when no active
+   * room remains, else recomputed like the room import.
+   */
+  private async cleanupLinkRooms(
+    manager: EntityManager,
+    siteId: number,
+    previousDerived: LegacyDerivedColumns | null,
+  ): Promise<LinkRoomsCleanup> {
+    const repository = manager.getRepository(RoomEntity);
+    const rooms = await repository.find({
+      where: { site_id: siteId, provider_room_id: Not(IsNull()) },
+      select: { id: true },
+    });
+    const out: LinkRoomsCleanup = {
+      deleted: 0,
+      deactivated: 0,
+      photo_files: [],
+    };
+    if (rooms.length === 0) {
+      return out;
+    }
+    const ids = rooms.map(room => Number(room.id));
+    const booked = await this.legacyDb.query<{ room_id: number }>(
+      `SELECT DISTINCT room_id FROM reservations
+       WHERE site_id = ? AND room_id IN (?)`,
+      [siteId, ids],
+      manager,
+    );
+    const bookedIds = new Set(booked.map(row => Number(row.room_id)));
+    const free = this.deletion ? ids.filter(id => !bookedIds.has(id)) : [];
+    const keep = ids.filter(id => !free.includes(id));
+    if (free.length > 0 && this.deletion) {
+      out.photo_files = await this.deletion.removeRooms(manager, siteId, free);
+      out.deleted = free.length;
+    }
+    if (keep.length > 0) {
+      await repository.update({ id: In(keep) }, { is_active: false });
+      out.deactivated = keep.length;
+    }
+    const active = await repository.count({
+      where: { site_id: siteId, is_active: true },
+    });
+    if (previousDerived && active === 0) {
+      await this.legacyDb.query(
+        `UPDATE ${legacyTableSql(LEGACY_TABLE.SITES1)}
+         SET \`precio\` = ?, \`capacity\` = ?, \`rooms\` = ?, \`baños\` = ?
+         WHERE id = ? AND customer = ?`,
+        [
+          previousDerived.precio,
+          previousDerived.capacity,
+          previousDerived.rooms,
+          previousDerived.banos,
+          siteId,
+          LEGACY_CUSTOMER,
+        ],
+        manager,
+      );
+    } else if (this.roomImport) {
+      await this.roomImport.syncLegacyDerivedColumns(manager, siteId);
+    }
+    return out;
   }
 
   async markImagesImported(
@@ -925,11 +1281,17 @@ export class ProviderAdminService {
       property.content_snapshot !== null
         ? (property.content_snapshot as Record<string, unknown>)
         : {};
+    // Case B append mode: the appended file names (removed on unlink).
+    const appended =
+      dto.files && dto.files.length > 0
+        ? mergeAppendedImages(readAppendedImages(content), dto.files)
+        : null;
     await this.propertyRepository.update(property.id, {
       content_snapshot: {
         ...content,
         images_imported_at: new Date().toISOString(),
-        images_imported_count: dto.count,
+        images_imported_count: appended ? appended.length : dto.count,
+        ...(appended ? { v4p_appended_images: appended } : {}),
       },
     });
     return this.getSite(siteId);
@@ -1369,7 +1731,7 @@ export class ProviderAdminService {
    */
   private async rewriteContent(
     hotel: ProviderHotel,
-    options: { includeHotel: boolean },
+    options: { includeHotel: boolean; includeRooms?: boolean },
   ): Promise<ContentRewriteResult> {
     if (!this.rewriter) {
       return skippedRewrite("not_configured");
@@ -1378,11 +1740,14 @@ export class ProviderAdminService {
       hotelName: hotel.name,
       city: hotel.address.city,
       hotelDescription: options.includeHotel ? hotel.description : null,
-      rooms: hotel.rooms.map(room => ({
-        id: room.id,
-        name: room.name,
-        description: room.description,
-      })),
+      rooms:
+        options.includeRooms === false
+          ? []
+          : hotel.rooms.map(room => ({
+              id: room.id,
+              name: room.name,
+              description: room.description,
+            })),
     });
     this.logger.log(
       `Content rewrite ${result.status} for ${PROVIDER} hotel ${hotel.id}${result.error ? ` (${result.error})` : ""}`,
@@ -1479,6 +1844,7 @@ export class ProviderAdminService {
         site?.user_id !== undefined &&
         Number(site.user_id) > 0,
       rooms_count: roomsCount,
+      appended_images: readAppendedImages(property.content_snapshot),
     };
   }
 }

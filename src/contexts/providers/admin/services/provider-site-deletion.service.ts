@@ -135,6 +135,28 @@ export class ProviderSiteDeletionService {
     return result;
   }
 
+  /**
+   * Deletes the given rooms of a site and their room-scoped rows inside the
+   * caller's transaction (unlink of case B: rooms the link created and that
+   * have no reservations). Returns rooms.image1..5 files (images/jrooms/).
+   */
+  async removeRooms(
+    manager: EntityManager,
+    siteId: number,
+    roomIds: readonly number[],
+  ): Promise<string[]> {
+    if (roomIds.length === 0) {
+      return [];
+    }
+    const tables = await this.existingTables(manager);
+    const work = new DeletionWork(this.legacyDb, manager, tables);
+    const where = "site_id = ? AND id IN (?)";
+    const params = [siteId, [...roomIds]];
+    const files = await this.roomPhotos(work, where, params);
+    await this.deleteRooms(work, where, params);
+    return files;
+  }
+
   // ---------------------------------------------------------------- case A
 
   private async deleteImported(

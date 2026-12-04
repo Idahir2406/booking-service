@@ -33,6 +33,10 @@ export const PROVIDER_ADMIN_ERROR = {
   SITE_CLAIMED: "site_claimed",
   /** Delete: body.confirm must be true. */
   CONFIRMATION_REQUIRED: "confirmation_required",
+  /** Link (case B): only profiles in 'legacy' mode can be linked. */
+  SITE_NOT_LEGACY: "site_not_legacy",
+  /** Link (case B): the profile is > 1 km from the provider hotel. */
+  SITE_TOO_FAR: "site_too_far",
 } as const;
 
 export type ProviderAdminError =
@@ -227,6 +231,17 @@ export interface ContentSnapshotExtras {
   images_imported_count: number;
   /** Claude paraphrase of the descriptions at import/link (absent = none). */
   v4p_rewrite?: ContentRewriteSnapshot;
+  /** Case B: empty V4P fields filled with provider data (reverted on unlink). */
+  v4p_filled?: { table: string; column: string; value: string }[];
+  /** Case B: jsites2 photo files appended from the provider (removed on unlink). */
+  v4p_appended_images?: string[];
+  /** Case B: jsites1 precio/capacity/rooms/baños before the link created rooms. */
+  v4p_previous_derived?: {
+    precio: string;
+    capacity: string;
+    rooms: string;
+    banos: string;
+  };
 }
 
 export type ContentSnapshot = ProviderHotel & ContentSnapshotExtras;
