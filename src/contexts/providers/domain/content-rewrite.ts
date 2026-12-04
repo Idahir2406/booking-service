@@ -4,6 +4,7 @@ import type {
 } from "./content-rewriter.port";
 
 import {
+  escapeHtmlText,
   htmlToPlainText,
   sanitizeRichText,
   truncatePlain,
@@ -71,6 +72,25 @@ export function buildRewriteRequest(
     hotelHtml: htmlToPlainText(hotelHtml) === "" ? null : hotelHtml,
     rooms: [...byText.values()],
   };
+}
+
+/**
+ * jsites2.description1_l1 (texto plano escapado, ≤ 300) y description2_l1
+ * (HTML saneado) como los escribe la importación (caso A). Sin `rewrite`
+ * (o con piezas null) = el texto original del proveedor. Puro.
+ */
+export function legacyDescriptionColumns(
+  rawDescription: string | null | undefined,
+  rewrite?: {
+    shortDescription: string | null;
+    longDescription: string | null;
+  },
+): { description1_l1: string; description2_l1: string } {
+  const short =
+    rewrite?.shortDescription ??
+    truncatePlain(htmlToPlainText(rawDescription), SHORT_DESCRIPTION_MAX);
+  const long = rewrite?.longDescription ?? sanitizeRichText(rawDescription);
+  return { description1_l1: escapeHtmlText(short), description2_l1: long };
 }
 
 export function isEmptyRewriteRequest(request: RewriteRequest): boolean {

@@ -20,14 +20,15 @@ const envSchema = z.object({
   PORT: z.coerce.number().default(3000),
   PRODUCTION_PORT: z.coerce.number().default(3000),
   CLAUDE_API_KEY: z.string(),
-  // --- Claude paraphrase of provider (Nuitee) descriptions at import time.
+  // --- Claude paraphrase of provider (Nuitee) descriptions (background queue).
   // "false" disables it (imports keep the original provider text).
   CLAUDE_REWRITE_ENABLED: z
     .string()
     .default("true")
     .transform(v => v === "true" || v === "1"),
   CLAUDE_REWRITE_MODEL: z.string().min(1).default("claude-haiku-5-5"),
-  // Per attempt (1 retry). PHP admino waits up to 150 s for the import.
+  // Per attempt (1 retry). Runs in the BullMQ queue provider-content-rewrite
+  // (3 jobs attempts, exponential backoff); admino no longer waits for it.
   CLAUDE_REWRITE_TIMEOUT_MS: z.coerce.number().int().min(1000).default(40_000),
   // --- Claude draft of the wizard step 5 descriptions ("Generar con IA").
   CLAUDE_DESCRIPTION_ENABLED: z

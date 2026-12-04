@@ -1,3 +1,4 @@
+import { BullModule } from "@nestjs/bullmq";
 import { Module } from "@nestjs/common";
 import { TypeOrmModule } from "@nestjs/typeorm";
 
@@ -9,6 +10,7 @@ import { SharedAiModule } from "../shared/ai/shared-ai.module";
 import { envs } from "../shared/configs/envs";
 import { LegacyDbModule } from "../shared/legacy-db/legacy-db.module";
 import { ProviderAdminController } from "./admin/api/provider-admin.controller";
+import { PROVIDER_CONTENT_REWRITE_QUEUE } from "./admin/domain/provider-async-status";
 import { parsePetsFacilityIds } from "./admin/domain/pet-facilities";
 import {
   PET_FACILITY_CACHE_TTL_MS,
@@ -34,6 +36,9 @@ import {
 } from "./infrastructure/nuitee/nuitee.client";
 import { NuiteeProvider } from "./infrastructure/nuitee/nuitee.provider";
 import { AccommodationProviderRegistry } from "./services/accommodation-provider.registry";
+import { ProviderContentRewriteProcessor } from "./services/provider-content-rewrite.processor";
+import { ProviderContentRewriteService } from "./services/provider-content-rewrite.service";
+import { ProviderContentRewriteQueueService } from "./services/provider-content-rewrite-queue.service";
 import { ProviderCancellationPreviewService } from "./services/provider-cancellation-preview.service";
 import { ProviderNightAvailabilityService } from "./services/provider-night-availability.service";
 import { ProviderRoomImportService } from "./services/provider-room-import.service";
@@ -85,6 +90,8 @@ export function petFacilityConfigFromEnv(): PetFacilityConfig {
       ProviderHostInvitationEntity,
       RoomEntity,
     ]),
+    // Parafraseo de textos del proveedor en segundo plano (import/vínculo/sync).
+    BullModule.registerQueue({ name: PROVIDER_CONTENT_REWRITE_QUEUE }),
     LegacyDbModule,
     PaymentsModule,
     RoomsModule,
@@ -102,6 +109,9 @@ export function petFacilityConfigFromEnv(): PetFacilityConfig {
     { provide: CLAUDE_REWRITE_CONFIG, useFactory: claudeRewriteConfigFromEnv },
     ClaudeContentRewriter,
     { provide: CONTENT_REWRITER, useExisting: ClaudeContentRewriter },
+    ProviderContentRewriteQueueService,
+    ProviderContentRewriteService,
+    ProviderContentRewriteProcessor,
     ProviderAdminService,
     ProviderSiteDeletionService,
     ProviderRoomImportService,
@@ -111,6 +121,7 @@ export function petFacilityConfigFromEnv(): PetFacilityConfig {
     ProviderRoomPhotosService,
   ],
   exports: [
+    ProviderContentRewriteService,
     ProviderRoomPhotosService,
     ProviderRoomImportService,
     ProviderRoomRatesService,

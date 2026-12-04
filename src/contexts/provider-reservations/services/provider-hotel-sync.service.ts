@@ -16,6 +16,7 @@ import {
   ProviderPropertyEntity,
 } from "../../providers/entities/provider-property.entity";
 import { AccommodationProviderRegistry } from "../../providers/services/accommodation-provider.registry";
+import { ProviderContentRewriteService } from "../../providers/services/provider-content-rewrite.service";
 import { ProviderRoomImportService } from "../../providers/services/provider-room-import.service";
 import { ProviderRoomPhotosService } from "../../providers/services/provider-room-photos.service";
 import { envs } from "../../shared/configs/envs";
@@ -75,6 +76,12 @@ const CONTENT_EXTRA_KEYS = [
   "images_imported_at",
   "images_imported_count",
   "v4p_rewrite",
+  "v4p_photos",
+  "v4p_text_reviewed",
+  // Caso B: sin estas claves desvincular ya no revertiría lo añadido.
+  "v4p_filled",
+  "v4p_appended_images",
+  "v4p_previous_derived",
 ] as const;
 
 /**
@@ -134,6 +141,7 @@ export class ProviderHotelSyncService {
     private readonly notifier: ProviderNotifierService,
     @Optional() private readonly roomImport?: ProviderRoomImportService,
     @Optional() private readonly roomPhotos?: ProviderRoomPhotosService,
+    @Optional() private readonly rewrites?: ProviderContentRewriteService,
   ) {}
 
   /**
@@ -305,6 +313,27 @@ export class ProviderHotelSyncService {
     await this.syncRooms(property, hotel, now, summary, label);
   }
 
+  /**
+   * Habitaciones nuevas creadas con el texto original del proveedor: se
+   * parafrasean en segundo plano (cola provider-content-rewrite).
+   */
+  private async requestRoomsRewrite(
+    siteId: number,
+    summary: HotelSyncSummary,
+    label: string,
+  ): Promise<void> {
+    if (!this.rewrites) {
+      return;
+    }
+    try {
+      await this.rewrites.requestRewrite(siteId, "sync_rooms");
+    } catch (error) {
+      summary.changes.push(
+        `${label}: no se pudo encolar el parafraseo de las habitaciones nuevas (${errorMessage(error)}).`,
+      );
+    }
+  }
+
   /** New rooms inactive, missing rooms deactivated; price/edits untouched. */
   private async syncRooms(
     property: ProviderPropertyEntity,
@@ -324,6 +353,9 @@ export class ProviderHotelSyncService {
       });
       for (const change of result.changes) {
         summary.changes.push(`${label}: ${change}`);
+      }
+      if (result.created > 0) {
+        await this.requestRoomsRewrite(property.site_id, summary, label);
       }
     } catch (error) {
       summary.changes.push(

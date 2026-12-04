@@ -2,6 +2,8 @@ import { Injectable } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
 
+import { isPhotosStale, PHOTOS_STATE } from "../admin/domain/provider-async-status";
+
 import {
   PROVIDER_PROPERTY_STATUS,
   ProviderPropertyEntity,
@@ -11,6 +13,41 @@ export interface ProviderSitePendingPhotos {
   site_id: number;
   /** Habitaciones con fotos del proveedor (photo_urls) y sin image1..5. */
   rooms_pending: number;
+}
+
+export interface ProviderSiteStalePhotos {
+  site_id: number;
+  /** pending | running (colgado). */
+  photos_status: string;
+  updated_at: string;
+}
+
+/** Filas crudas (site_id, status, updated_at de v4p_photos) → colgadas, las más viejas primero. Pura. */
+export function toStalePhotoSites(
+  rows: readonly {
+    site_id: number | string;
+    photos_status: string | null;
+    updated_at: string | null;
+  }[],
+  now: Date,
+): ProviderSiteStalePhotos[] {
+  const out: ProviderSiteStalePhotos[] = [];
+  for (const row of rows) {
+    const siteId = Number(row.site_id);
+    const status = row.photos_status;
+    if (
+      !Number.isInteger(siteId) ||
+      siteId <= 0 ||
+      (status !== PHOTOS_STATE.PENDING && status !== PHOTOS_STATE.RUNNING)
+    ) {
+      continue;
+    }
+    const updatedAt = row.updated_at ?? "";
+    if (isPhotosStale({ status, updated_at: updatedAt }, now)) {
+      out.push({ site_id: siteId, photos_status: status, updated_at: updatedAt });
+    }
+  }
+  return out.sort((a, b) => a.updated_at.localeCompare(b.updated_at));
 }
 
 /** Fila cruda de la consulta (MySQL devuelve los COUNT como texto). */
@@ -78,6 +115,49 @@ export class ProviderRoomPhotosService {
       .limit(Math.max(1, Math.min(500, Math.trunc(limit))))
       .getRawMany<PendingRow>();
     return toPendingPhotoSites(rows);
+  }
+
+  /**
+   * Fichas cuya descarga de fotos (content_snapshot.v4p_photos) quedó en
+   * pending > 2 min o running > 15 min (PHP murió tras responder, o el
+   * servidor no admite terminar la respuesta antes): las retoma el cron.
+   */
+  async sitesWithStalePhotos(
+    limit = 20,
+    now: Date = new Date(),
+  ): Promise<ProviderSiteStalePhotos[]> {
+    // Solo los campos de v4p_photos (el snapshot completo pesa mucho).
+    const rows = await this.propertyRepository
+      .createQueryBuilder("p")
+      .select("p.site_id", "site_id")
+      .addSelect(
+        "JSON_UNQUOTE(JSON_EXTRACT(p.content_snapshot, '$.v4p_photos.status'))",
+        "photos_status",
+      )
+      .addSelect(
+        "JSON_UNQUOTE(JSON_EXTRACT(p.content_snapshot, '$.v4p_photos.updated_at'))",
+        "updated_at",
+      )
+      .where("p.status IN (:...statuses)", {
+        statuses: [
+          PROVIDER_PROPERTY_STATUS.DRAFT,
+          PROVIDER_PROPERTY_STATUS.ACTIVE,
+          PROVIDER_PROPERTY_STATUS.PAUSED,
+        ],
+      })
+      .andWhere(
+        "JSON_UNQUOTE(JSON_EXTRACT(p.content_snapshot, '$.v4p_photos.status')) IN ('pending', 'running')",
+      )
+      .limit(500)
+      .getRawMany<{
+        site_id: number | string;
+        photos_status: string | null;
+        updated_at: string | null;
+      }>();
+    return toStalePhotoSites(rows, now).slice(
+      0,
+      Math.max(1, Math.min(500, Math.trunc(limit))),
+    );
   }
 
   /** Total de habitaciones pendientes (para el resumen semanal). */

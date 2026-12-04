@@ -16,6 +16,10 @@ import {
 } from "class-validator";
 
 import { PROVIDER_PROPERTY_STATUS } from "../../entities/provider-property.entity";
+import {
+  PHOTOS_STATE,
+  type PhotosStateStatus,
+} from "../domain/provider-async-status";
 
 const HOTEL_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -179,6 +183,58 @@ export const ADMIN_TARGET_STATUS = [
 export class UpdateProviderStatusDto {
   @IsIn(ADMIN_TARGET_STATUS)
   status!: (typeof ADMIN_TARGET_STATUS)[number];
+
+  /**
+   * «He revisado el texto»: publica aunque la descripción siga siendo el
+   * original de Nuitee (queda registrado en content_snapshot.v4p_text_reviewed).
+   */
+  @IsOptional()
+  @IsBoolean()
+  text_reviewed?: boolean;
+}
+
+/**
+ * POST sites/:siteId/photos-status: estado de la descarga de fotos en
+ * segundo plano (admOps_api.php tras responder, o el cron de respaldo).
+ */
+export class PhotosStatusDto {
+  @IsIn(Object.values(PHOTOS_STATE))
+  status!: PhotosStateStatus;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(1000)
+  imported?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(1000)
+  failed?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(1000)
+  rooms_imported?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(5000)
+  room_photos?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(1000)
+  rooms_failed?: number;
+
+  /** Código corto (site_not_found, download_failed…), nunca texto libre. */
+  @IsOptional()
+  @Matches(/^[a-z_]{1,60}$/)
+  error?: string | null;
 }
 
 /** PUT /v1/admin/providers/nuitee/sites/:siteId/pets */

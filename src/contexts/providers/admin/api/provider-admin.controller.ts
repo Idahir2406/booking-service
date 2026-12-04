@@ -26,6 +26,7 @@ import {
   ImportProviderHotelDto,
   LinkProviderHotelDto,
   ListProviderSitesQueryDto,
+  PhotosStatusDto,
   RoomImagesImportedDto,
   SearchProviderHotelsQueryDto,
   UnlinkProviderSiteDto,
@@ -81,7 +82,12 @@ export class ProviderAdminController {
     if (limit < 1 || limit > 500) {
       throw new BadRequestException("limit must be between 1 and 500");
     }
-    return { sites: await this.roomPhotos.sitesWithPendingRoomPhotos(limit) };
+    // photo_sites: fichas cuya descarga de fotos quedó colgada (pending > 2
+    // min o running > 15 min): el cron las retoma con las mismas reglas.
+    return {
+      sites: await this.roomPhotos.sitesWithPendingRoomPhotos(limit),
+      photo_sites: await this.roomPhotos.sitesWithStalePhotos(limit),
+    };
   }
 
   @Get("hotels/search")
@@ -123,6 +129,29 @@ export class ProviderAdminController {
   @Get("sites/:siteId")
   site(@Param("siteId", ParseIntPipe) siteId: number) {
     return this.service.getSite(siteId);
+  }
+
+  /** Sondeo ligero de admino: parafraseo, fotos y puerta de publicación. */
+  @Get("sites/:siteId/async-status")
+  asyncStatus(@Param("siteId", ParseIntPipe) siteId: number) {
+    return this.service.getSiteAsyncStatus(siteId);
+  }
+
+  /** «Reintentar parafraseo»: vuelve a encolar el trabajo de la ficha. */
+  @Post("sites/:siteId/rewrite/retry")
+  @HttpCode(200)
+  retryRewrite(@Param("siteId", ParseIntPipe) siteId: number) {
+    return this.service.retryRewrite(siteId);
+  }
+
+  /** Estado de la descarga de fotos en segundo plano (PHP / cron). */
+  @Post("sites/:siteId/photos-status")
+  @HttpCode(200)
+  photosStatus(
+    @Param("siteId", ParseIntPipe) siteId: number,
+    @Body() dto: PhotosStatusDto,
+  ) {
+    return this.service.updatePhotosStatus(siteId, dto);
   }
 
   @Post("sites/:siteId/status")

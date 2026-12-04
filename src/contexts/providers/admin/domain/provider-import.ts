@@ -1,8 +1,8 @@
-import type { ContentRewriteSnapshot } from "../../domain/content-rewriter.port";
 import type {
   ProviderHotel,
   ProviderPetPolicy,
 } from "../../domain/provider.types";
+import type { PhotosState, RewriteState } from "./provider-async-status";
 
 /**
  * Admin import / link rules (plan phase 2): which provider hotels can become
@@ -31,6 +31,10 @@ export const PROVIDER_ADMIN_ERROR = {
   HAS_RESERVATIONS: "has_reservations",
   /** Delete (case A): a hotel user owns the profile (needs confirm_claimed). */
   SITE_CLAIMED: "site_claimed",
+  /** Publish: descriptions still hold the original provider text. */
+  TEXT_NOT_REWRITTEN: "text_not_rewritten",
+  /** Photos status: transition not allowed (e.g. done -> done). */
+  INVALID_PHOTOS_TRANSITION: "invalid_photos_transition",
   /** Delete: body.confirm must be true. */
   CONFIRMATION_REQUIRED: "confirmation_required",
   /** Link (case B): only profiles in 'legacy' mode can be linked. */
@@ -229,8 +233,10 @@ export interface ContentSnapshotExtras {
   /** Photos stay remote until admino downloads them (web owns the files). */
   images_imported_at: string | null;
   images_imported_count: number;
-  /** Claude paraphrase of the descriptions at import/link (absent = none). */
-  v4p_rewrite?: ContentRewriteSnapshot;
+  /** Parafraseo con Claude (cola provider-content-rewrite; absent = none). */
+  v4p_rewrite?: RewriteState;
+  /** Descarga de fotos en segundo plano (PHP / cron provider_room_photos.php). */
+  v4p_photos?: PhotosState;
   /** Case B: empty V4P fields filled with provider data (reverted on unlink). */
   v4p_filled?: { table: string; column: string; value: string }[];
   /** Case B: jsites2 photo files appended from the provider (removed on unlink). */
