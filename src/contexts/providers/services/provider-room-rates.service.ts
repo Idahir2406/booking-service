@@ -13,7 +13,11 @@ import { Not, Repository } from "typeorm";
 import { PlatformSettingsService } from "../../payments/services/platform-settings.service";
 import { RoomEntity } from "../../rooms/entities/room.entity";
 import { envs } from "../../shared/configs/envs";
-import { ProviderError } from "../domain/provider.errors";
+import {
+  PROVIDER_RATE_LIMITED_CODE,
+  ProviderError,
+  ProviderRateLimitedError,
+} from "../domain/provider.errors";
 import { computeSellPrice } from "../domain/provider-pricing";
 import {
   matchOffersToRooms,
@@ -38,6 +42,8 @@ export const PROVIDER_LIVE_REASON = {
   ROOM_NOT_MAPPED: "room_not_mapped",
   NO_OFFER: "no_offer",
   PROVIDER_ERROR: "provider_error",
+  /** Persistent 429 of the provider (retry in a minute). */
+  RATE_LIMITED: PROVIDER_RATE_LIMITED_CODE,
   CURRENCY: "currency_unsupported",
 } as const;
 
@@ -161,7 +167,7 @@ export class ProviderRoomRatesService {
 
   /**
    * Offer to sell for `room` and the stay. Provider errors become
-   * reason provider_error (never thrown).
+   * reason provider_error / provider_rate_limited (never thrown).
    */
   async findRoomOffer(
     property: ProviderPropertyEntity,
@@ -182,7 +188,11 @@ export class ProviderRoomRatesService {
         this.logger.warn(
           `Live rates failed for site ${property.site_id} (${error.name} ${error.code}): ${error.message}`,
         );
-        return this.unavailable(PROVIDER_LIVE_REASON.PROVIDER_ERROR);
+        return this.unavailable(
+          error instanceof ProviderRateLimitedError
+            ? PROVIDER_LIVE_REASON.RATE_LIMITED
+            : PROVIDER_LIVE_REASON.PROVIDER_ERROR,
+        );
       }
       throw error;
     }

@@ -9,7 +9,10 @@ import {
   providerIncidentTag,
 } from "@/src/contexts/provider-reservations/services/provider-incident.service";
 import { ProviderReconciliationService } from "@/src/contexts/provider-reservations/services/provider-reconciliation.service";
-import { ProviderNotFoundError } from "@/src/contexts/providers/domain/provider.errors";
+import {
+  ProviderNotFoundError,
+  ProviderRateLimitedError,
+} from "@/src/contexts/providers/domain/provider.errors";
 import { envs } from "@/src/contexts/shared/configs/envs";
 
 function bookResult(overrides: Partial<BookResult> = {}): BookResult {
@@ -449,6 +452,8 @@ describe("ProviderHotelSyncService", () => {
       { get: () => provider } as never,
       notifier as never,
     );
+    const sleep = vi.fn((_ms: number) => Promise.resolve());
+    service.sleep = sleep;
     const now = new Date("2027-06-07T05:00:00Z");
 
     const summary = await service.run(now);
@@ -481,5 +486,149 @@ describe("ProviderHotelSyncService", () => {
     expect(lines).toHaveLength(3);
     expect(lines[0]).toContain("ya no admite mascotas");
     expect(lines[1]).toContain("404");
+    // Pausa entre hoteles (no antes del primero).
+    expect(sleep.mock.calls.map(([ms]) => ms)).toEqual([1000, 1000, 1000]);
+  });
+
+  const pacing = {
+    delayMs: 10,
+    backoffMaxMs: 60_000,
+    maxConsecutive429: 3,
+    backoffBaseMs: 5000,
+  };
+  const rateLimited = (retryAfterMs: number | null = null) =>
+    new ProviderRateLimitedError({
+      provider: "nuitee",
+      message: "429",
+      httpStatus: 429,
+      retryAfterMs,
+    });
+
+  it("backs off on 429 (Retry-After or exponential) and retries the same hotel", async () => {
+    const repository = {
+      find: vi.fn(() =>
+        Promise.resolve([
+          { id: 1, provider: "nuitee", provider_hotel_id: "lp1", site_id: 11, status: "active" },
+          { id: 2, provider: "nuitee", provider_hotel_id: "lp2", site_id: 12, status: "active" },
+        ]),
+      ),
+      update: vi.fn(() => Promise.resolve({ affected: 1 })),
+    };
+    const getHotel = vi
+      .fn((id: string) => Promise.resolve(hotel({ id })))
+      .mockRejectedValueOnce(rateLimited(7000))
+      .mockRejectedValueOnce(rateLimited(null));
+    const notifier = { sendAdminDigest: vi.fn(() => Promise.resolve()) };
+    const service = new ProviderHotelSyncService(
+      repository as never,
+      { get: () => ({ getHotel }) } as never,
+      notifier as never,
+    );
+    const sleep = vi.fn((_ms: number) => Promise.resolve());
+    service.sleep = sleep;
+
+    const summary = await service.run(new Date("2027-06-07T05:00:00Z"), pacing);
+
+    expect(summary).toMatchObject({ synced: 2, errors: 0, rate_limited: 2, aborted: false });
+    expect(getHotel.mock.calls.map(([id]) => id)).toEqual(["lp1", "lp1", "lp1", "lp2"]);
+    // 429 #1: Retry-After 7 s; 429 #2: backoff 5 s * 2; luego la pausa normal.
+    expect(sleep.mock.calls.map(([ms]) => ms)).toEqual([7000, 10_000, 10]);
+  });
+
+  it("aborts after N consecutive 429 with an admin alert", async () => {
+    const repository = {
+      find: vi.fn(() =>
+        Promise.resolve([
+          { id: 1, provider: "nuitee", provider_hotel_id: "lp1", site_id: 11, status: "active" },
+          { id: 2, provider: "nuitee", provider_hotel_id: "lp2", site_id: 12, status: "active" },
+        ]),
+      ),
+      update: vi.fn(() => Promise.resolve({ affected: 1 })),
+    };
+    const getHotel = vi.fn(() => Promise.reject(rateLimited(0)));
+    const notifier = { sendAdminDigest: vi.fn(() => Promise.resolve()) };
+    const roomPhotos = {
+      countPendingRooms: vi.fn(() => Promise.resolve({ sites: 2, rooms: 5 })),
+    };
+    const service = new ProviderHotelSyncService(
+      repository as never,
+      { get: () => ({ getHotel }) } as never,
+      notifier as never,
+      undefined,
+      roomPhotos as never,
+    );
+    service.sleep = vi.fn(() => Promise.resolve());
+
+    const summary = await service.run(new Date("2027-06-07T05:00:00Z"), pacing);
+
+    expect(summary).toMatchObject({ synced: 0, rate_limited: 3, aborted: true, rooms_pending_photos: 5 });
+    expect(getHotel).toHaveBeenCalledTimes(3);
+    expect(repository.update).not.toHaveBeenCalled();
+    const [subject, lines] = notifier.sendAdminDigest.mock.calls[0] as unknown as [string, string[]];
+    expect(subject).toContain("ABORTADA");
+    expect(lines.join(" ")).toContain("Quedan 2 hoteles");
+    expect(lines.join(" ")).toContain("5 habitaciones de 2 fichas");
+  });
+});
+
+describe("ProviderCronsService locks, alerts and capture retries", () => {
+  afterEach(() => {
+    Object.assign(envs, { PROVIDER_CRONS_ENABLED: true });
+  });
+
+  it("alerts the admin on a failing cron at most once per window", async () => {
+    const { reconciliation } = createCrons();
+    const notifier = { sendAdminDigest: vi.fn(() => Promise.resolve()) };
+    const crons = new ProviderCronsService(
+      { find: vi.fn(), createQueryBuilder: vi.fn() } as never,
+      {} as never,
+      {} as never,
+      reconciliation as never,
+      {} as never,
+      notifier as never,
+    );
+    reconciliation.run.mockRejectedValue(new Error("db down"));
+
+    expect(await crons.reconcileCron()).toBeNull();
+    expect(await crons.reconcileCron()).toBeNull();
+
+    expect(reconciliation.run).toHaveBeenCalledTimes(2);
+    expect(notifier.sendAdminDigest).toHaveBeenCalledTimes(1);
+    const [subject, lines] = notifier.sendAdminDigest.mock.calls[0] as unknown as [string, string[]];
+    expect(subject).toContain("reconcile");
+    expect(lines[0]).toContain("db down");
+  });
+
+  it("selects capture-pending reservations and retries each one", async () => {
+    const qb = queryBuilder();
+    qb.builder.getMany.mockResolvedValue([{ id: 8 }, { id: 9 }]);
+    const booking = {
+      retryCapture: vi
+        .fn(() => Promise.resolve("captured"))
+        .mockResolvedValueOnce("rescheduled"),
+    };
+    const crons = new ProviderCronsService(
+      { createQueryBuilder: vi.fn(() => qb.builder) } as never,
+      booking as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    const now = new Date("2027-06-01T00:00:00Z");
+
+    const summary = await crons.processCaptureRetries(now);
+
+    expect(qb.calls.params).toMatchObject({
+      source: "nuitee",
+      providerStatus: "confirmed",
+      paymentStatus: "pending",
+      captureStatus: "pending",
+    });
+    expect(qb.calls.where.join(" ")).toContain("$.capture.status");
+    expect(booking.retryCapture.mock.calls).toEqual([
+      [8, now],
+      [9, now],
+    ]);
+    expect(summary).toEqual({ checked: 2, captured: 1, rescheduled: 1, gave_up: 0, errors: 0 });
   });
 });

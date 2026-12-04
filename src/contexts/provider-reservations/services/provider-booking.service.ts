@@ -21,6 +21,7 @@ import { InjectRepository } from "@nestjs/typeorm";
 import { EntityManager, Repository } from "typeorm";
 
 import { actors } from "../../payments/domain/audit-actor";
+import { PlatformSettingsService } from "../../payments/services/platform-settings.service";
 import { ReservationEconomicsService } from "../../payments/services/reservation-economics.service";
 import {
   ProviderDuplicateReferenceError,
@@ -29,7 +30,6 @@ import {
   ProviderTransientError,
 } from "../../providers/domain/provider.errors";
 import { PROVIDER_BOOKING_STATUS } from "../../providers/domain/provider.types";
-import { PlatformSettingsService } from "../../payments/services/platform-settings.service";
 import { computeSellPrice } from "../../providers/domain/provider-pricing";
 import { providerFloorWithinCharged } from "../../providers/domain/provider-room-pricing";
 import { ProviderOfferEntity } from "../../providers/entities/provider-offer.entity";
@@ -41,6 +41,15 @@ import { ReservationEventService } from "../../reservations/services/reservation
 import { envs } from "../../shared/configs/envs";
 import { MysqlService } from "../../shared/services/mysql.service";
 import { StripeService } from "../../stripe/services/stripe.service";
+import {
+  captureRetryDue,
+  PROVIDER_CAPTURE_GIVE_UP,
+  PROVIDER_CAPTURE_STATUS,
+  type ProviderCaptureGiveUpReason,
+  type ProviderCaptureRecord,
+  readCaptureRecord,
+  scheduleCaptureRetry,
+} from "../domain/provider-capture-retry";
 import {
   PROVIDER_BOOK_OUTCOME,
   PROVIDER_FAILURE_REASON,
@@ -298,7 +307,18 @@ export class ProviderBookingService {
           );
         }
         const chargedRoomCents = offer.v4p_room_price_cents ?? null;
-        if (chargedRoomCents !== null) {
+        if (chargedRoomCents === null) {
+          const markupRate =
+            offer.markup_rate ?? reservation.commission_rate ?? 0;
+          const newSell = computeSellPrice(netCents, markupRate).sellCents;
+          if (newSell > chargedCents) {
+            return this.fail(
+              reservationId,
+              PROVIDER_FAILURE_REASON.PRICE_INCREASED,
+              `Re-prebook sell ${newSell} > charged ${chargedCents}`,
+            );
+          }
+        } else {
           // Unified /reservar (v4p-priced room): only the accommodation part
           // (nights x price + board) pays the provider; extras stay with V4P.
           const minMargin =
@@ -310,17 +330,6 @@ export class ProviderBookingService {
               reservationId,
               PROVIDER_FAILURE_REASON.PRICE_INCREASED,
               `Re-prebook net ${netCents} floor > charged accommodation ${chargedRoomCents}`,
-            );
-          }
-        } else {
-          const markupRate =
-            offer.markup_rate ?? reservation.commission_rate ?? 0;
-          const newSell = computeSellPrice(netCents, markupRate).sellCents;
-          if (newSell > chargedCents) {
-            return this.fail(
-              reservationId,
-              PROVIDER_FAILURE_REASON.PRICE_INCREASED,
-              `Re-prebook sell ${newSell} > charged ${chargedCents}`,
             );
           }
         }
@@ -616,6 +625,16 @@ export class ProviderBookingService {
             ...record,
             hotel_confirmation_code: result.hotelConfirmationCode,
             booking: result.raw,
+            ...(captureError === null
+              ? {}
+              : {
+                  capture: initialCaptureRecord(
+                    captureError,
+                    now,
+                    parseIsoMs(record.authorized_at) ??
+                      new Date(reservation.created_at).getTime(),
+                  ),
+                }),
           } satisfies ProviderBookingRecord;
         }
         if (captureError === null) {
@@ -678,7 +697,7 @@ export class ProviderBookingService {
       ? this.sendConfirmedEmail(saved, result)
       : this.alertAdmin(
           saved,
-          `Reserva confirmada en el proveedor (${result.bookingId}) pero no se pudo capturar el pago ${paymentIntentId}: ${captureError}`,
+          `Reserva confirmada en el proveedor (${result.bookingId}) pero no se pudo capturar el pago ${paymentIntentId}: ${captureError}. Se reintentará automáticamente (15 min, 1 h, 4 h, 12 h) mientras la autorización siga vigente; te avisaremos si no se consigue.`,
         ));
     return {
       reservationId,
@@ -686,6 +705,281 @@ export class ProviderBookingService {
       providerStatus: "confirmed",
       ...(captureError === null ? {} : { reason: "capture_failed" }),
     };
+  }
+
+  // --------------------------------------------------------- capture retry
+
+  /**
+   * Cron: reintenta la captura de una reserva confirmada en el proveedor
+   * cuyo cobro falló (provider_booking_json.capture.status = pending). Usa
+   * una clave de idempotencia por intento (Stripe guarda el error de la
+   * primera petición con la misma clave 24 h) y antes comprueba el estado
+   * del PaymentIntent: si ya está capturado (p. ej. desde el dashboard) solo
+   * se registra. Nunca lanza por un fallo de Stripe: reprograma o avisa.
+   */
+  async retryCapture(
+    reservationId: number,
+    now: Date = new Date(),
+  ): Promise<"captured" | "waiting" | "rescheduled" | "gave_up" | "noop"> {
+    const current = await this.reservationRepository.findOne({
+      where: { id: reservationId },
+    });
+    const record = current
+      ? readBookingRecord(current.provider_booking_json)
+      : null;
+    const capture = readCaptureRecord(record?.capture);
+    if (
+      !current ||
+      !record ||
+      !capture ||
+      capture.status !== PROVIDER_CAPTURE_STATUS.PENDING ||
+      current.provider_status !== "confirmed" ||
+      current.payment_status !== "pending" ||
+      current.status === "cancelled" ||
+      !current.stripe_payment_intent_id
+    ) {
+      return "noop";
+    }
+    const paymentIntentId = current.stripe_payment_intent_id;
+    const authMaxAgeMs = envs.PROVIDER_AUTH_MAX_AGE_HOURS * 3_600_000;
+
+    let intent: Awaited<
+      ReturnType<StripeService["retrievePaymentIntentState"]>
+    >;
+    try {
+      intent =
+        await this.stripeService.retrievePaymentIntentState(paymentIntentId);
+    } catch (error) {
+      // Stripe no responde: se intenta en el siguiente tick (sin gastar intento).
+      this.logger.warn(
+        `retrieve ${paymentIntentId} failed for capture retry of ${reservationId}: ${errorMessage(error)}`,
+      );
+      return "waiting";
+    }
+    if (intent?.status === "succeeded") {
+      await this.markCaptureRecovered(reservationId, capture.attempts, now);
+      return "captured";
+    }
+    const authorizedAtMs = intent
+      ? intent.created * 1000
+      : parseIsoMs(record.authorized_at);
+    if (!intent || intent.status !== "requires_capture") {
+      await this.giveUpCapture(
+        reservationId,
+        capture,
+        PROVIDER_CAPTURE_GIVE_UP.NOT_CAPTURABLE,
+        `PaymentIntent ${paymentIntentId} status=${intent?.status ?? "missing"}`,
+        now,
+      );
+      return "gave_up";
+    }
+    const due = captureRetryDue({
+      record: capture,
+      now,
+      authorizedAtMs,
+      authMaxAgeMs,
+    });
+    if (due.kind === "wait") {
+      return "waiting";
+    }
+    if (due.kind === "give_up") {
+      await this.giveUpCapture(reservationId, capture, due.reason, null, now);
+      return "gave_up";
+    }
+
+    const attempt = capture.attempts + 1;
+    try {
+      await this.stripeService.capturePaymentIntent({
+        reservationId,
+        paymentIntentId,
+        attempt,
+      });
+    } catch (error) {
+      const message = errorMessage(error);
+      const schedule = scheduleCaptureRetry({
+        attempts: attempt,
+        failedAt: now,
+        authorizedAtMs,
+        authMaxAgeMs,
+      });
+      if (schedule.kind === "give_up") {
+        await this.giveUpCapture(
+          reservationId,
+          { ...capture, attempts: attempt },
+          schedule.reason,
+          message,
+          now,
+        );
+        return "gave_up";
+      }
+      await this.updateCaptureRecord(reservationId, {
+        ...capture,
+        attempts: attempt,
+        last_attempt_at: now.toISOString(),
+        next_attempt_at: schedule.at.toISOString(),
+        last_error: message.slice(0, 500),
+      });
+      await this.eventService.logEvent(
+        reservationId,
+        "provider_capture_retry_failed",
+        {
+          attempt,
+          error: message.slice(0, 500),
+          next_attempt_at: schedule.at.toISOString(),
+        },
+      );
+      this.logger.warn(
+        `Capture retry ${attempt} failed for provider reservation ${reservationId}; next at ${schedule.at.toISOString()}: ${message}`,
+      );
+      return "rescheduled";
+    }
+    await this.markCaptureRecovered(reservationId, attempt, now);
+    return "captured";
+  }
+
+  /** Captura conseguida: confirmada + pagada, evento y email de confirmación. */
+  private async markCaptureRecovered(
+    reservationId: number,
+    attempts: number,
+    now: Date,
+  ): Promise<void> {
+    const saved = await this.reservationRepository.manager.transaction(
+      async manager => {
+        const repository = manager.getRepository(ReservationEntity);
+        const reservation = await repository.findOne({
+          where: { id: reservationId },
+          lock: { mode: "pessimistic_write" },
+        });
+        const record = reservation
+          ? readBookingRecord(reservation.provider_booking_json)
+          : null;
+        const capture = readCaptureRecord(record?.capture);
+        if (
+          !reservation ||
+          !record ||
+          !capture ||
+          reservation.payment_status !== "pending"
+        ) {
+          return null;
+        }
+        const before = {
+          status: reservation.status,
+          payment_status: reservation.payment_status,
+        };
+        if (reservation.status === "pending") {
+          reservation.status = "confirmed";
+        }
+        reservation.payment_status = "paid";
+        reservation.paid_at = now;
+        reservation.provider_booking_json = {
+          ...record,
+          capture: {
+            ...capture,
+            status: PROVIDER_CAPTURE_STATUS.CAPTURED,
+            attempts,
+            last_attempt_at: now.toISOString(),
+            next_attempt_at: null,
+            resolved_at: now.toISOString(),
+          },
+        } satisfies ProviderBookingRecord;
+        await repository.save(reservation);
+        await this.economics.recordPaymentSucceeded(
+          manager,
+          reservation,
+          reservation.stripe_checkout_session_id ?? null,
+          String(reservation.stripe_payment_intent_id),
+          reservation.total_cents ?? 0,
+          SYSTEM_ACTOR,
+        );
+        await this.economics.auditReservationChange(
+          manager,
+          reservation.id,
+          "reservation.provider_capture_recovered",
+          SYSTEM_ACTOR,
+          before,
+          { status: reservation.status, payment_status: "paid" },
+          { attempts },
+        );
+        await this.eventService.logEventInTransaction(
+          manager,
+          reservation.id,
+          "provider_capture_retry_succeeded",
+          { attempts, payment_intent_id: reservation.stripe_payment_intent_id },
+        );
+        return reservation;
+      },
+    );
+    if (!saved) {
+      return;
+    }
+    const record = readBookingRecord(saved.provider_booking_json);
+    // El viajero aún no recibió la confirmación (solo se avisó al admin).
+    await this.sendConfirmedEmail(saved, {
+      bookingId: saved.external_reservation_id ?? "",
+      hotelConfirmationCode: record?.hotel_confirmation_code ?? null,
+    });
+  }
+
+  private async giveUpCapture(
+    reservationId: number,
+    capture: ProviderCaptureRecord,
+    reason: ProviderCaptureGiveUpReason,
+    message: string | null,
+    now: Date,
+  ): Promise<void> {
+    await this.updateCaptureRecord(reservationId, {
+      ...capture,
+      status: PROVIDER_CAPTURE_STATUS.FAILED,
+      last_attempt_at:
+        message === null ? capture.last_attempt_at : now.toISOString(),
+      next_attempt_at: null,
+      last_error: message === null ? capture.last_error : message.slice(0, 500),
+      give_up_reason: reason,
+      resolved_at: now.toISOString(),
+    });
+    await this.eventService.logEvent(
+      reservationId,
+      "provider_capture_retry_gave_up",
+      {
+        reason,
+        attempts: capture.attempts,
+        error: message,
+      },
+    );
+    const reservation = await this.reservationRepository.findOne({
+      where: { id: reservationId },
+    });
+    if (reservation) {
+      const why = CAPTURE_GIVE_UP_TEXT[reason];
+      await this.alertAdmin(
+        reservation,
+        `URGENTE: la reserva está confirmada en el proveedor (${reservation.external_reservation_id ?? "?"}) pero el pago ${reservation.stripe_payment_intent_id ?? "?"} sigue SIN cobrar tras ${capture.attempts} intentos: ${why}${message ? ` (${message})` : ""}. Cobra al viajero o cancela en el proveedor.`,
+      );
+    }
+  }
+
+  private async updateCaptureRecord(
+    reservationId: number,
+    capture: ProviderCaptureRecord,
+  ): Promise<void> {
+    await this.reservationRepository.manager.transaction(async manager => {
+      const repository = manager.getRepository(ReservationEntity);
+      const reservation = await repository.findOne({
+        where: { id: reservationId },
+        lock: { mode: "pessimistic_write" },
+      });
+      const record = reservation
+        ? readBookingRecord(reservation.provider_booking_json)
+        : null;
+      if (!reservation || !record) {
+        return;
+      }
+      reservation.provider_booking_json = {
+        ...record,
+        capture,
+      } satisfies ProviderBookingRecord;
+      await repository.save(reservation);
+    });
   }
 
   // ------------------------------------------------------------------ fail
@@ -997,7 +1291,7 @@ export class ProviderBookingService {
 
   private async sendConfirmedEmail(
     reservation: ReservationEntity,
-    result: BookResult,
+    result: Pick<BookResult, "bookingId" | "hotelConfirmationCode">,
   ): Promise<void> {
     try {
       const [site, offer, property] = await Promise.all([
@@ -1085,6 +1379,51 @@ export class ProviderBookingService {
       );
     }
   }
+}
+
+/** Motivo (en español) para la alerta al admin cuando se deja de reintentar la captura. */
+const CAPTURE_GIVE_UP_TEXT: Record<ProviderCaptureGiveUpReason, string> = {
+  [PROVIDER_CAPTURE_GIVE_UP.AUTHORIZATION_EXPIRING]:
+    "la autorización de la tarjeta está a punto de caducar",
+  [PROVIDER_CAPTURE_GIVE_UP.NOT_CAPTURABLE]:
+    "el pago ya no se puede capturar (autorización anulada o caducada)",
+  [PROVIDER_CAPTURE_GIVE_UP.MAX_ATTEMPTS]: "se agotaron los reintentos",
+};
+
+function parseIsoMs(value: string | null | undefined): number | null {
+  if (!value) {
+    return null;
+  }
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/** Primer fallo de captura al confirmar: programa el primer reintento. */
+function initialCaptureRecord(
+  error: string,
+  failedAt: Date,
+  authorizedAtMs: number | null,
+): ProviderCaptureRecord {
+  const schedule = scheduleCaptureRetry({
+    attempts: 1,
+    failedAt,
+    authorizedAtMs,
+    authMaxAgeMs: envs.PROVIDER_AUTH_MAX_AGE_HOURS * 3_600_000,
+  });
+  const iso = failedAt.toISOString();
+  return {
+    status:
+      schedule.kind === "retry_at"
+        ? PROVIDER_CAPTURE_STATUS.PENDING
+        : PROVIDER_CAPTURE_STATUS.FAILED,
+    attempts: 1,
+    first_failed_at: iso,
+    last_attempt_at: iso,
+    next_attempt_at:
+      schedule.kind === "retry_at" ? schedule.at.toISOString() : null,
+    last_error: error.slice(0, 500),
+    give_up_reason: schedule.kind === "give_up" ? schedule.reason : null,
+  };
 }
 
 function formatAmount(cents: number | null, currency: string | null): string {

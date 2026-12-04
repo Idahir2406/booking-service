@@ -96,6 +96,14 @@ const envSchema = z.object({
   SMTP_HELO: z.string().optional(),
   REDIS_HOST: z.string().default("localhost"),
   REDIS_PORT: z.coerce.number().default(6379),
+  // Clave/valor + locks distribuidos sobre el mismo Redis de BullMQ (caché de
+  // tarifas, locks de crons, throttle de alertas). "false" = solo memoria.
+  REDIS_KV_ENABLED: z
+    .string()
+    .default("true")
+    .transform(v => v === "true" || v === "1"),
+  // Máximo por operación (ms); pasado, se usa el respaldo en memoria.
+  REDIS_KV_TIMEOUT_MS: z.coerce.number().int().min(50).default(500),
   MAIL_QUEUE_NAME: z.string().default("mail-send"),
   // Shared secret for server-to-server calls (PHP web -> booking), header X-Internal-Key
   INTERNAL_API_KEY: z.string().min(32),
@@ -134,6 +142,10 @@ const envSchema = z.object({
   // Local HTTP timeouts (ms): live rate search vs every other call.
   NUITEE_RATES_TIMEOUT_MS: z.coerce.number().int().min(1000).default(8000),
   NUITEE_REQUEST_TIMEOUT_MS: z.coerce.number().int().min(1000).default(30_000),
+  // HTTP 429: reintentos honrando Retry-After y espera máxima total por
+  // llamada (ms). Un Retry-After mayor no se espera: provider_rate_limited.
+  NUITEE_RATE_LIMIT_MAX_RETRIES: z.coerce.number().int().min(0).default(2),
+  NUITEE_RATE_LIMIT_MAX_WAIT_MS: z.coerce.number().int().min(0).default(10_000),
   // LiteAPI facility id(s) meaning "pets allowed" (comma-separated ints) for
   // the admin "pets only" hotel search. Unset: resolved at runtime from
   // GET /data/facilities by name and cached.
@@ -154,6 +166,39 @@ const envSchema = z.object({
     .default(30),
   // Card authorizations last ~7 days: void before this age (hours).
   PROVIDER_AUTH_MAX_AGE_HOURS: z.coerce.number().int().min(1).default(144),
+  // Caché de GET /provider-reservations/rates (segundos). 0 = sin caché.
+  // quote/prebook nunca la usan (siempre en vivo).
+  PROVIDER_RATES_CACHE_TTL_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .default(300),
+  // Respaldo en memoria (LRU) si Redis no está: máximo de búsquedas guardadas.
+  PROVIDER_RATES_CACHE_MAX_ENTRIES: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .default(500),
+  // Sincronización semanal: pausa entre hoteles (ms) para no provocar 429.
+  PROVIDER_SYNC_DELAY_MS: z.coerce.number().int().min(0).default(1000),
+  // Tope de la pausa tras un 429 en la sincronización (ms).
+  PROVIDER_SYNC_BACKOFF_MAX_MS: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .default(120_000),
+  // 429 seguidos que abortan la sincronización (log + alerta al admin).
+  PROVIDER_SYNC_MAX_CONSECUTIVE_429: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .default(5),
+  // Alerta de fallo de un cron de proveedor: como mucho una por cron cada N min.
+  PROVIDER_CRON_ALERT_THROTTLE_MINUTES: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .default(60),
   // Phase 5 provider crons (pending 5 min, daily reconciliation, weekly
   // hotel sync). "false" disables them (e.g. a second instance).
   PROVIDER_CRONS_ENABLED: z

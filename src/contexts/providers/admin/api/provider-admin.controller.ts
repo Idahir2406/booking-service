@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  DefaultValuePipe,
   Get,
   Headers,
   HttpCode,
@@ -18,6 +19,7 @@ import {
   parseAdminActorHeaders,
 } from "../../../reservations/utils/incident-admin.util";
 import { InternalApiKeyGuard } from "../../../shared/guards/internal-api-key.guard";
+import { ProviderRoomPhotosService } from "../../services/provider-room-photos.service";
 import {
   DeleteProviderSiteDto,
   ImagesImportedDto,
@@ -64,7 +66,23 @@ export class ProviderAdminController {
   constructor(
     private readonly service: ProviderAdminService,
     private readonly deletion: ProviderSiteDeletionService,
+    private readonly roomPhotos: ProviderRoomPhotosService,
   ) {}
+
+  /**
+   * Fichas de proveedor con habitaciones sin fotos locales pero con fotos del
+   * proveedor (photo_urls). Lo consume el cron PHP
+   * web/cron/provider_room_photos.php, que descarga solo las de habitaciones.
+   */
+  @Get("rooms/pending-photos")
+  async pendingRoomPhotos(
+    @Query("limit", new DefaultValuePipe(20), ParseIntPipe) limit: number,
+  ) {
+    if (limit < 1 || limit > 500) {
+      throw new BadRequestException("limit must be between 1 and 500");
+    }
+    return { sites: await this.roomPhotos.sitesWithPendingRoomPhotos(limit) };
+  }
 
   @Get("hotels/search")
   search(@Query() query: SearchProviderHotelsQueryDto) {

@@ -699,3 +699,109 @@ describe("Host payout exclusion", () => {
     expect(stripe.transferHostPayout).not.toHaveBeenCalled();
   });
 });
+
+describe("ProviderBookingService.retryCapture", () => {
+  const captureOf = (fx: ReturnType<typeof createFixture>, id: number) =>
+    (fx.reservation(id)?.provider_booking_json as { capture?: Record<string, unknown> })
+      .capture;
+
+  it("schedules a retry when the capture fails after a confirmed book, then recovers", async () => {
+    const fx = createFixture();
+    const id = await fx.authorize();
+    fx.stripe.capturePaymentIntent.mockRejectedValueOnce(new Error("card_declined"));
+
+    const result = await fx.bookingService.book(id);
+
+    expect(result).toMatchObject({ outcome: "confirmed", reason: "capture_failed" });
+    expect(fx.reservation(id)).toMatchObject({
+      provider_status: "confirmed",
+      payment_status: "pending",
+    });
+    const capture = captureOf(fx, id);
+    expect(capture).toMatchObject({ status: "pending", attempts: 1, last_error: "card_declined" });
+    const nextAt = Date.parse(String(capture?.next_attempt_at));
+    const failedAt = Date.parse(String(capture?.first_failed_at));
+    expect(nextAt - failedAt).toBe(15 * 60_000);
+    expect(fx.emails.sendProviderReservationAdminAlert).toHaveBeenCalledOnce();
+    expect(fx.emails.sendProviderReservationConfirmedEmail).not.toHaveBeenCalled();
+
+    // Antes de la hora programada no se toca Stripe.
+    await expect(
+      fx.bookingService.retryCapture(id, new Date(nextAt - 60_000)),
+    ).resolves.toBe("waiting");
+    expect(fx.stripe.capturePaymentIntent).toHaveBeenCalledTimes(1);
+
+    await expect(
+      fx.bookingService.retryCapture(id, new Date(nextAt + 1000)),
+    ).resolves.toBe("captured");
+    expect(fx.stripe.capturePaymentIntent).toHaveBeenLastCalledWith({
+      reservationId: id,
+      paymentIntentId: "pi_1",
+      attempt: 2,
+    });
+    expect(fx.reservation(id)).toMatchObject({
+      status: "confirmed",
+      payment_status: "paid",
+    });
+    expect(captureOf(fx, id)).toMatchObject({ status: "captured", attempts: 2 });
+    expect(fx.payment(id)?.status).toBe(PAYMENT_STATUS.PAID);
+    expect(fx.emails.sendProviderReservationConfirmedEmail).toHaveBeenCalledOnce();
+    // Idempotente: ya no hay nada pendiente.
+    await expect(fx.bookingService.retryCapture(id)).resolves.toBe("noop");
+  });
+
+  it("reschedules on failure and alerts the admin when it gives up", async () => {
+    const fx = createFixture();
+    const id = await fx.authorize();
+    fx.stripe.capturePaymentIntent.mockRejectedValue(new Error("processing_error"));
+    await fx.bookingService.book(id);
+    const first = Date.parse(String(captureOf(fx, id)?.next_attempt_at));
+
+    await expect(
+      fx.bookingService.retryCapture(id, new Date(first)),
+    ).resolves.toBe("rescheduled");
+    expect(captureOf(fx, id)).toMatchObject({ status: "pending", attempts: 2 });
+    expect(Date.parse(String(captureOf(fx, id)?.next_attempt_at)) - first).toBe(60 * 60_000);
+
+    // El PaymentIntent ya no es capturable (anulado): se rinde y avisa.
+    fx.stripe.retrievePaymentIntentState.mockResolvedValueOnce({
+      id: "pi_1",
+      status: "canceled",
+      amount: SELL_CENTS,
+      amountCapturable: 0,
+      currency: "eur",
+      created: Math.floor(Date.now() / 1000),
+    });
+    await expect(fx.bookingService.retryCapture(id)).resolves.toBe("gave_up");
+    expect(captureOf(fx, id)).toMatchObject({
+      status: "failed",
+      give_up_reason: "not_capturable",
+    });
+    expect(fx.reservation(id)?.payment_status).toBe("pending");
+    const alerts = fx.emails.sendProviderReservationAdminAlert.mock.calls as unknown as [
+      unknown,
+      unknown,
+      string,
+    ][];
+    expect(alerts.at(-1)?.[2]).toContain("URGENTE");
+  });
+
+  it("records an intent already captured outside (dashboard) without capturing again", async () => {
+    const fx = createFixture();
+    const id = await fx.authorize();
+    fx.stripe.capturePaymentIntent.mockRejectedValueOnce(new Error("timeout"));
+    await fx.bookingService.book(id);
+    fx.stripe.retrievePaymentIntentState.mockResolvedValueOnce({
+      id: "pi_1",
+      status: "succeeded",
+      amount: SELL_CENTS,
+      amountCapturable: 0,
+      currency: "eur",
+      created: Math.floor(Date.now() / 1000),
+    });
+
+    await expect(fx.bookingService.retryCapture(id)).resolves.toBe("captured");
+    expect(fx.stripe.capturePaymentIntent).toHaveBeenCalledTimes(1);
+    expect(fx.reservation(id)?.payment_status).toBe("paid");
+  });
+});

@@ -37,6 +37,7 @@ import { AccommodationProviderRegistry } from "./services/accommodation-provider
 import { ProviderCancellationPreviewService } from "./services/provider-cancellation-preview.service";
 import { ProviderNightAvailabilityService } from "./services/provider-night-availability.service";
 import { ProviderRoomImportService } from "./services/provider-room-import.service";
+import { ProviderRoomPhotosService } from "./services/provider-room-photos.service";
 import { ProviderRoomRatesService } from "./services/provider-room-rates.service";
 
 export function nuiteeConfigFromEnv(): NuiteeConfig {
@@ -50,6 +51,8 @@ export function nuiteeConfigFromEnv(): NuiteeConfig {
     currency: envs.NUITEE_CURRENCY.toUpperCase(),
     ratesTimeoutMs: envs.NUITEE_RATES_TIMEOUT_MS,
     requestTimeoutMs: envs.NUITEE_REQUEST_TIMEOUT_MS,
+    maxRetries429: envs.NUITEE_RATE_LIMIT_MAX_RETRIES,
+    maxRetryWait429Ms: envs.NUITEE_RATE_LIMIT_MAX_WAIT_MS,
   };
 }
 
@@ -105,8 +108,10 @@ export function petFacilityConfigFromEnv(): PetFacilityConfig {
     ProviderRoomRatesService,
     ProviderNightAvailabilityService,
     ProviderCancellationPreviewService,
+    ProviderRoomPhotosService,
   ],
   exports: [
+    ProviderRoomPhotosService,
     ProviderRoomImportService,
     ProviderRoomRatesService,
     ProviderNightAvailabilityService,

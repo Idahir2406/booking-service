@@ -28,6 +28,7 @@ import { ProvidersModule } from "@/contexts/providers/providers.module";
 import { ReservationModule } from "@/contexts/reservations/reservation.module";
 import { ReviewsModule } from "@/contexts/reviews/reviews.module";
 import { RoomsModule } from "@/contexts/rooms/rooms.module";
+import { RedisKvModule } from "@/contexts/shared/cache/redis-kv.module";
 import { envs } from "@/contexts/shared/configs/envs";
 import { SiteHistoryModule } from "@/contexts/site-history/site-history.module";
 import { SiteUnitModule } from "@/contexts/site-unit/site-unit.module";
@@ -61,6 +62,8 @@ import { WebhookModule } from "../contexts/webhook/webhook.module";
         port: envs.REDIS_PORT,
       },
     }),
+    // Redis clave/valor + locks (caché de tarifas, locks de crons)
+    RedisKvModule,
     MailModule,
     LoggerModule,
     HealthModule,

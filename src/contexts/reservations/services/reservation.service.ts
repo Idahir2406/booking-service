@@ -44,8 +44,10 @@ import {
 } from "../../provider-reservations/domain/provider-reservation.util";
 import type { ProviderBookingRecord } from "../../provider-reservations/domain/provider-reservation.types";
 import {
+  PROVIDER_RATE_LIMITED_CODE,
   ProviderError,
   ProviderOfferExpiredError,
+  ProviderRateLimitedError,
   ProviderUnavailableError,
 } from "../../providers/domain/provider.errors";
 import type {
@@ -616,6 +618,15 @@ export function providerUnavailableException(): ServiceUnavailableException {
   });
 }
 
+/** Provider keeps answering 429 (too many requests): retry in a minute. */
+export function providerRateLimitedException(): ServiceUnavailableException {
+  return new ServiceUnavailableException({
+    code: PROVIDER_RATE_LIMITED_CODE,
+    message:
+      "El proveedor está recibiendo demasiadas consultas. Espera un minuto e inténtalo de nuevo.",
+  });
+}
+
 /** Max span accepted by the public calendar endpoint. */
 const PUBLIC_CALENDAR_MAX_DAYS = 400;
 
@@ -991,6 +1002,9 @@ export class ReservationService {
       boardCode: providerBoardCodeFor(quote.board_option?.code ?? null),
     });
     if (!found.available || !found.live) {
+      if (found.reason === PROVIDER_LIVE_REASON.RATE_LIMITED) {
+        throw providerRateLimitedException();
+      }
       if (found.reason === PROVIDER_LIVE_REASON.PROVIDER_ERROR) {
         throw providerUnavailableException();
       }
@@ -1006,6 +1020,9 @@ export class ReservationService {
         error instanceof ProviderOfferExpiredError
       ) {
         throw providerUnavailableDatesException();
+      }
+      if (error instanceof ProviderRateLimitedError) {
+        throw providerRateLimitedException();
       }
       if (error instanceof ProviderError) {
         this.logger.warn(

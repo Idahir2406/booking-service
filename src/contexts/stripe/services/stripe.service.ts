@@ -265,6 +265,12 @@ export interface ManualCaptureCheckoutResult {
 export interface PaymentIntentActionInput {
   reservationId: number;
   paymentIntentId: string;
+  /**
+   * Capture only: retry number (>= 2) of the provider capture cron. Stripe
+   * replays the stored error of a failed request with the same key for 24 h,
+   * so each retry needs its own key. Absent/1 = original key.
+   */
+  attempt?: number;
 }
 
 /** Subset of a PaymentIntent the provider booking flow needs. */
@@ -1078,6 +1084,7 @@ export class StripeService {
         idempotencyKey: stripeIdempotencyKeys.providerCapture(
           input.reservationId,
           input.paymentIntentId,
+          input.attempt,
         ),
       },
     );

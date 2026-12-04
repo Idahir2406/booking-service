@@ -74,6 +74,29 @@ export class ProviderTransientError extends ProviderError {
   }
 }
 
+/**
+ * HTTP 429 that persisted after the client's retries (or whose Retry-After
+ * exceeded the wait budget). Nothing was processed by the provider; the
+ * caller may retry later. Web code: provider_rate_limited.
+ */
+export class ProviderRateLimitedError extends ProviderTransientError {
+  /** Retry-After of the last 429 (ms), null if the provider did not send it. */
+  readonly retryAfterMs: number | null;
+
+  constructor(
+    params: ConstructorParameters<typeof ProviderError>[0] & {
+      retryAfterMs?: number | null;
+    },
+  ) {
+    super({ ...params, code: params.code ?? "RATE_LIMITED", timedOut: false });
+    this.name = "ProviderRateLimitedError";
+    this.retryAfterMs = params.retryAfterMs ?? null;
+  }
+}
+
+/** Public code (API -> PHP -> JS) of a persistent provider 429. */
+export const PROVIDER_RATE_LIMITED_CODE = "provider_rate_limited";
+
 /** 408 / expired offer or prebook: search or prebook again. */
 export class ProviderOfferExpiredError extends ProviderError {
   constructor(params: ConstructorParameters<typeof ProviderError>[0]) {

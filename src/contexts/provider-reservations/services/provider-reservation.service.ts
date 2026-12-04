@@ -45,8 +45,10 @@ import {
 } from "../../payments/services/reservation-economics.service";
 import { centsToDecimal } from "../../payments/utils/money.util";
 import {
+  PROVIDER_RATE_LIMITED_CODE,
   ProviderError,
   ProviderOfferExpiredError,
+  ProviderRateLimitedError,
   ProviderUnavailableError,
 } from "../../providers/domain/provider.errors";
 import { computeSellPrice } from "../../providers/domain/provider-pricing";
@@ -89,6 +91,7 @@ import {
   decideQuoteReconfirmation,
   parseChildrenAges,
 } from "../domain/provider-reservation.util";
+import { ProviderRatesCacheService } from "./provider-rates-cache.service";
 
 const MAX_NIGHTS = 30;
 
@@ -250,6 +253,7 @@ export class ProviderReservationService {
     private readonly stripeService: StripeService,
     private readonly mysqlService: MysqlService,
     @Optional() private readonly roomRates?: ProviderRoomRatesService,
+    @Optional() private readonly ratesCache?: ProviderRatesCacheService,
   ) {}
 
   // -------------------------------------------------------------- live-check
@@ -344,26 +348,46 @@ export class ProviderReservationService {
     }
 
     const provider = this.registry.get(property.provider);
-    let hotels: ProviderHotelRates[];
-    try {
-      hotels = await provider.searchRates({
+    const childrenAges = parseChildrenAges(query.children_ages);
+    const search = () =>
+      provider.searchRates({
         hotelIds: [property.provider_hotel_id],
         checkin,
         checkout,
-        occupancies: [
-          {
-            adults: query.adults,
-            childrenAges: parseChildrenAges(query.children_ages),
-          },
-        ],
+        occupancies: [{ adults: query.adults, childrenAges }],
         currency,
       });
+    let hotels: ProviderHotelRates[];
+    try {
+      // Solo la consulta pública de tarifas usa la caché (TTL corto); el
+      // precio definitivo lo fija siempre el prebook en vivo del quote.
+      hotels = this.ratesCache
+        ? await this.ratesCache.getOrSearch(
+            {
+              siteId: query.site_id,
+              provider: property.provider,
+              hotelId: property.provider_hotel_id,
+              checkin,
+              checkout,
+              adults: query.adults,
+              childrenAges,
+              currency,
+            },
+            search,
+          )
+        : await search();
     } catch (error) {
       if (error instanceof ProviderError) {
         this.logger.warn(
           `Rates failed for site ${query.site_id} (${error.name} ${error.code}): ${error.message}`,
         );
-        return { ...base, message_key: PROVIDER_RATES_MESSAGE.PROVIDER_ERROR };
+        return {
+          ...base,
+          message_key:
+            error instanceof ProviderRateLimitedError
+              ? PROVIDER_RATES_MESSAGE.RATE_LIMITED
+              : PROVIDER_RATES_MESSAGE.PROVIDER_ERROR,
+        };
       }
       throw error;
     }
@@ -405,7 +429,11 @@ export class ProviderReservationService {
     }
 
     const currency = envs.CURRENCY.toUpperCase();
-    const prebook = await this.prebookOrFail(property.provider, dto.offer_id);
+    const prebook = await this.prebookOrFail(
+      property.provider,
+      dto.offer_id,
+      dto.site_id,
+    );
     if (
       prebook.hotelId !== null &&
       prebook.hotelId !== property.provider_hotel_id
@@ -770,6 +798,7 @@ export class ProviderReservationService {
   private async prebookOrFail(
     providerName: string,
     offerId: string,
+    siteId: number,
   ): Promise<PrebookResult> {
     try {
       return await this.registry.get(providerName).prebook(offerId);
@@ -778,10 +807,19 @@ export class ProviderReservationService {
         error instanceof ProviderUnavailableError ||
         error instanceof ProviderOfferExpiredError
       ) {
+        // La oferta cacheada ya no sirve: la próxima consulta va en vivo.
+        await this.ratesCache?.invalidateSite(siteId);
         throw new ConflictException({
           code: "offer_unavailable",
           message:
             "Esta tarifa ya no está disponible. Vuelve a consultar la disponibilidad.",
+        });
+      }
+      if (error instanceof ProviderRateLimitedError) {
+        throw new ServiceUnavailableException({
+          code: PROVIDER_RATE_LIMITED_CODE,
+          message:
+            "El proveedor está recibiendo demasiadas consultas. Espera un minuto e inténtalo de nuevo.",
         });
       }
       // NotConfigured / Transient / any other provider error.

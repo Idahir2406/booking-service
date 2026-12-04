@@ -5,6 +5,7 @@ import {
   ProviderNotConfiguredError,
   ProviderNotFoundError,
   ProviderOfferExpiredError,
+  ProviderRateLimitedError,
   ProviderTransientError,
   ProviderUnavailableError,
 } from "../../domain/provider.errors";
@@ -121,6 +122,13 @@ export function toProviderError(
 
   if (code === NUITEE_ERROR_CODE.DUPLICATE_CLIENT_REFERENCE) {
     return new ProviderDuplicateReferenceError(params);
+  }
+  if (status === 429) {
+    return new ProviderRateLimitedError({
+      ...params,
+      code: "RATE_LIMITED",
+      retryAfterMs: error.retryAfterMs,
+    });
   }
   if (status === 409) {
     return text.includes("progress")

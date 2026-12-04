@@ -43,9 +43,19 @@ export const stripeIdempotencyKeys = {
     replacedSessionId: string | null,
   ): string =>
     `provider-checkout:${reservationId}:${replacedSessionId ?? "none"}`,
-  /** Capture of the authorized PaymentIntent once the provider confirmed. */
-  providerCapture: (reservationId: number, paymentIntentId: string): string =>
-    `provider-capture:${reservationId}:${paymentIntentId}`,
+  /**
+   * Capture of the authorized PaymentIntent once the provider confirmed.
+   * Retries of the capture cron (attempt >= 2) get `:retry-<n>` so Stripe
+   * does not replay the stored failure of the first attempt.
+   */
+  providerCapture: (
+    reservationId: number,
+    paymentIntentId: string,
+    attempt?: number,
+  ): string =>
+    attempt !== undefined && attempt > 1
+      ? `provider-capture:${reservationId}:${paymentIntentId}:retry-${attempt}`
+      : `provider-capture:${reservationId}:${paymentIntentId}`,
   /** Void (cancel) of the authorization when the provider booking failed. */
   providerVoid: (reservationId: number, paymentIntentId: string): string =>
     `provider-void:${reservationId}:${paymentIntentId}`,

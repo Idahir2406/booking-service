@@ -5,7 +5,11 @@ import { InjectRepository } from "@nestjs/typeorm";
 import { In, Repository } from "typeorm";
 
 import { readPetsSnapshot } from "../../providers/admin/domain/provider-import";
-import { ProviderNotFoundError } from "../../providers/domain/provider.errors";
+import {
+  ProviderNotFoundError,
+  ProviderRateLimitedError,
+} from "../../providers/domain/provider.errors";
+import { syncBackoffMs } from "../../providers/domain/provider-rate-limit";
 import { ROOM_IMPORT_MODE } from "../../providers/domain/provider-room-import";
 import {
   PROVIDER_PROPERTY_STATUS,
@@ -13,6 +17,8 @@ import {
 } from "../../providers/entities/provider-property.entity";
 import { AccommodationProviderRegistry } from "../../providers/services/accommodation-provider.registry";
 import { ProviderRoomImportService } from "../../providers/services/provider-room-import.service";
+import { ProviderRoomPhotosService } from "../../providers/services/provider-room-photos.service";
+import { envs } from "../../shared/configs/envs";
 import { ProviderNotifierService } from "./provider-notifier.service";
 
 export interface HotelSyncSummary {
@@ -20,6 +26,35 @@ export interface HotelSyncSummary {
   paused: number;
   errors: number;
   changes: string[];
+  /** 429 recibidos (cada uno con su pausa y reintento del mismo hotel). */
+  rate_limited?: number;
+  /** true = abortada por demasiados 429 seguidos (resto de hoteles sin tocar). */
+  aborted?: boolean;
+  /** Habitaciones de proveedor sin fotos locales (las baja el cron PHP). */
+  rooms_pending_photos?: number;
+}
+
+export interface HotelSyncPacing {
+  delayMs: number;
+  backoffMaxMs: number;
+  maxConsecutive429: number;
+  /** Base del backoff exponencial cuando el 429 no trae Retry-After. */
+  backoffBaseMs: number;
+}
+
+export function hotelSyncPacingFromEnv(): HotelSyncPacing {
+  return {
+    delayMs: envs.PROVIDER_SYNC_DELAY_MS,
+    backoffMaxMs: envs.PROVIDER_SYNC_BACKOFF_MAX_MS,
+    maxConsecutive429: envs.PROVIDER_SYNC_MAX_CONSECUTIVE_429,
+    backoffBaseMs: 5000,
+  };
+}
+
+function sleep(ms: number): Promise<void> {
+  return ms > 0
+    ? new Promise(resolve => setTimeout(resolve, ms))
+    : Promise.resolve();
 }
 
 function errorMessage(error: unknown): string {
@@ -89,20 +124,35 @@ export function syncedContentSnapshot(
 export class ProviderHotelSyncService {
   private readonly logger = new Logger(ProviderHotelSyncService.name);
 
+  /** Sustituible en tests (sin esperas reales). */
+  sleep: (ms: number) => Promise<void> = sleep;
+
   constructor(
     @InjectRepository(ProviderPropertyEntity)
     private readonly propertyRepository: Repository<ProviderPropertyEntity>,
     private readonly registry: AccommodationProviderRegistry,
     private readonly notifier: ProviderNotifierService,
     @Optional() private readonly roomImport?: ProviderRoomImportService,
+    @Optional() private readonly roomPhotos?: ProviderRoomPhotosService,
   ) {}
 
-  async run(now: Date = new Date()): Promise<HotelSyncSummary> {
+  /**
+   * Hoteles en serie con una pausa entre ellos (PROVIDER_SYNC_DELAY_MS). Un
+   * 429 pausa (Retry-After o backoff exponencial) y reintenta el mismo hotel;
+   * tras PROVIDER_SYNC_MAX_CONSECUTIVE_429 seguidos se aborta la ejecución
+   * con log + aviso al admin (la próxima semana se vuelve a intentar).
+   */
+  async run(
+    now: Date = new Date(),
+    pacing: HotelSyncPacing = hotelSyncPacingFromEnv(),
+  ): Promise<HotelSyncSummary> {
     const summary: HotelSyncSummary = {
       synced: 0,
       paused: 0,
       errors: 0,
       changes: [],
+      rate_limited: 0,
+      aborted: false,
     };
     const properties = await this.propertyRepository.find({
       where: {
@@ -113,10 +163,46 @@ export class ProviderHotelSyncService {
       },
       order: { id: "ASC" },
     });
-    for (const property of properties) {
+    let consecutive429 = 0;
+    let index = 0;
+    while (index < properties.length) {
+      const property = properties[index];
+      if (index > 0 && consecutive429 === 0) {
+        await this.sleep(pacing.delayMs);
+      }
       try {
         await this.syncOne(property, now, summary);
+        consecutive429 = 0;
+        index += 1;
       } catch (error) {
+        if (error instanceof ProviderRateLimitedError) {
+          consecutive429 += 1;
+          summary.rate_limited = (summary.rate_limited ?? 0) + 1;
+          if (consecutive429 >= pacing.maxConsecutive429) {
+            summary.aborted = true;
+            const pending = properties.length - index;
+            this.logger.error(
+              `Provider hotel sync aborted: ${consecutive429} consecutive 429 (${pending} hotels left)`,
+            );
+            summary.changes.push(
+              `Sincronización ABORTADA: el proveedor respondió ${consecutive429} veces seguidas "demasiadas peticiones" (429). Quedan ${pending} hoteles sin sincronizar; se reintentará la próxima semana.`,
+            );
+            break;
+          }
+          const waitMs = syncBackoffMs({
+            consecutive: consecutive429,
+            retryAfterMs: error.retryAfterMs,
+            baseMs: pacing.backoffBaseMs,
+            maxMs: pacing.backoffMaxMs,
+          });
+          this.logger.warn(
+            `Hotel sync 429 for ${property.provider}:${property.provider_hotel_id}; waiting ${waitMs} ms (${consecutive429}/${pacing.maxConsecutive429})`,
+          );
+          await this.sleep(waitMs);
+          continue;
+        }
+        consecutive429 = 0;
+        index += 1;
         summary.errors += 1;
         this.logger.error(
           `Hotel sync failed for ${property.provider}:${property.provider_hotel_id} (site ${property.site_id}): ${errorMessage(error)}`,
@@ -128,14 +214,37 @@ export class ProviderHotelSyncService {
         `${summary.errors} hoteles no se pudieron sincronizar (error del proveedor); se reintentará la próxima semana.`,
       );
     }
+    await this.countPendingPhotos(summary);
     await this.notifier.sendAdminDigest(
-      "Sincronización semanal de hoteles de proveedor",
+      summary.aborted
+        ? "Sincronización semanal de hoteles de proveedor ABORTADA (429)"
+        : "Sincronización semanal de hoteles de proveedor",
       summary.changes,
     );
     this.logger.log(
-      `Provider hotel sync: ${summary.synced} synced, ${summary.paused} paused, ${summary.errors} errors`,
+      `Provider hotel sync: ${summary.synced} synced, ${summary.paused} paused, ${summary.errors} errors, ${summary.rate_limited ?? 0} rate limited${summary.aborted ? " (ABORTED)" : ""}, ${summary.rooms_pending_photos ?? 0} rooms pending photos`,
     );
     return summary;
+  }
+
+  /** Habitaciones nuevas sin fotos: las descarga el cron PHP provider_room_photos.php. */
+  private async countPendingPhotos(summary: HotelSyncSummary): Promise<void> {
+    if (!this.roomPhotos) {
+      return;
+    }
+    try {
+      const pending = await this.roomPhotos.countPendingRooms();
+      summary.rooms_pending_photos = pending.rooms;
+      if (pending.rooms > 0) {
+        summary.changes.push(
+          `${pending.rooms} habitaciones de ${pending.sites} fichas siguen sin fotos; el cron provider_room_photos.php las descargará.`,
+        );
+      }
+    } catch (error) {
+      this.logger.warn(
+        `Pending room photos count failed: ${errorMessage(error)}`,
+      );
+    }
   }
 
   private async syncOne(

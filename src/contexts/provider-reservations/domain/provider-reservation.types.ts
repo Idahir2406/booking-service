@@ -1,3 +1,5 @@
+import type { ProviderCaptureRecord } from "./provider-capture-retry";
+
 /**
  * Provider reservations (source = nuitee): quote (prebook), manual-capture
  * checkout and book. Shapes shared by the services, the controller and the
@@ -28,6 +30,8 @@ export const PROVIDER_RATES_MESSAGE = {
   NO_AVAILABILITY: "provider_rates_no_availability",
   PETS_NOT_ALLOWED: "provider_rates_pets_not_allowed",
   PROVIDER_ERROR: "provider_rates_unavailable",
+  /** Persistent provider 429 (same code the quote/live-check surface). */
+  RATE_LIMITED: "provider_rate_limited",
 } as const;
 
 export type ProviderRatesMessage =
@@ -104,6 +108,11 @@ export interface ProviderBookingRecord {
   checkin_instructions?: unknown;
   /** Phase 5: cancellation lifecycle (absent until someone cancels). */
   cancellation?: ProviderCancellationRecord | null;
+  /**
+   * Capture retry after a confirmed provider booking whose Stripe capture
+   * failed (absent when the first capture succeeded).
+   */
+  capture?: ProviderCaptureRecord | null;
 }
 
 // --- Phase 5: cancellation ---------------------------------------------------

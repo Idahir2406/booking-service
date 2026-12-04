@@ -19,6 +19,7 @@ import { ProviderCronsService } from "./services/provider-crons.service";
 import { ProviderHotelSyncService } from "./services/provider-hotel-sync.service";
 import { ProviderIncidentService } from "./services/provider-incident.service";
 import { ProviderNotifierService } from "./services/provider-notifier.service";
+import { ProviderRatesCacheService } from "./services/provider-rates-cache.service";
 import { ProviderReconciliationService } from "./services/provider-reconciliation.service";
 import { ProviderReservationService } from "./services/provider-reservation.service";
 import { ProviderWebhookService } from "./services/provider-webhook.service";
@@ -47,6 +48,7 @@ import { ProviderWebhookService } from "./services/provider-webhook.service";
   controllers: [ProviderReservationsController, ProviderWebhookController],
   providers: [
     ProviderReservationService,
+    ProviderRatesCacheService,
     ProviderBookingService,
     ProviderAlternativesService,
     ProviderNotifierService,
