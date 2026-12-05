@@ -160,8 +160,12 @@ export class ReservationController {
     );
   }
 
-  /** Provider site, dates first: live price of every room for the stay. */
+  /**
+   * Provider site, dates first: live price of every room for the stay.
+   * Internal only (web proxy with X-Internal-Key): it queries the provider.
+   */
   @Post("provider-room-prices")
+  @UseGuards(InternalApiKeyGuard)
   providerRoomPrices(@Body() dto: ProviderRoomPricesDto) {
     return this.reservationService.providerRoomPrices(dto);
   }
