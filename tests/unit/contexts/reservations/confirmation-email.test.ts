@@ -42,6 +42,21 @@ const basePayload = (
 });
 
 describe("Fase 5 · confirmation emails", () => {
+  it("reservation_confirmed_admin goes to the admin list and escapes the site name", () => {
+    const email = templates.build(
+      "reservation_confirmed_admin",
+      basePayload({
+        admin_email: "a@v4p.test, b@v4p.test",
+        site_id: 42,
+        site_name: "Casa <b>Perruna</b>",
+      }),
+    );
+    expect(email?.to).toBe("a@v4p.test, b@v4p.test");
+    expect(email?.subject).toBe("Nueva reserva en el portal #RES-77");
+    expect(email?.html).toContain("Casa &lt;b&gt;Perruna&lt;/b&gt; (#42)");
+    expect(email?.html).not.toContain("<b>Perruna</b>");
+  });
+
   it("immediate / legacy: keeps «Total pagado» and adds no charge note nor policy", () => {
     const guest = templates.build("payment_confirmed_guest", basePayload());
     expect(guest?.html).toContain("Total pagado");
@@ -189,6 +204,17 @@ describe("Fase 5 · confirmation emails", () => {
       expect(guest).toContain(POLICY_TEXT);
       expect(host).toContain("Se le cobrarán 300,00 €");
       expect(host).toContain(POLICY_TEXT);
+    });
+
+    it("also notifies the V4P admins (BOOKING_ADMIN_EMAILS) of the new reservation", async () => {
+      const { service, htmls } = createService(false);
+      await service.sendPaymentConfirmedEmails(reservation(), site);
+      const all = htmls();
+      expect(all).toHaveLength(3);
+      expect(all[2]).toContain(
+        "Se ha confirmado una nueva reserva en Casa Perruna (#42)",
+      );
+      expect(all[2]).toContain("#RES-77");
     });
 
     it("legacy snapshot: classic email (no policy block, «Total pagado»)", async () => {

@@ -1,6 +1,8 @@
 export type ReservationEmailType =
   | "payment_confirmed_guest"
   | "payment_confirmed_host"
+  // V4P admins (BOOKING_ADMIN_EMAILS): every confirmed reservation (internal + provider)
+  | "reservation_confirmed_admin"
   | "cancelled_guest_refund"
   | "cancelled_guest_no_refund"
   | "cancelled_host"

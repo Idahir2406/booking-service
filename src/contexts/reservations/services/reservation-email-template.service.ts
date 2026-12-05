@@ -149,6 +149,18 @@ export class ReservationEmailTemplateService {
         });
       }
 
+      case "reservation_confirmed_admin": {
+        const provider = payload.provider ? " · proveedor Nuitee" : "";
+        return dispatch(adminEmail, {
+          subject: "Nueva reserva en el portal",
+          intro: `Se ha confirmado una nueva reserva en ${this.escapeHtml(payload.site_name ?? "un alojamiento")} (#${String(payload.site_id ?? "?")})${provider}.`,
+          outro:
+            "Puedes verla en admino → Operaciones reservas → Reservas del portal.",
+          roleLabel: "admin",
+          extraHtml: this.confirmationBreakdownHtml(payload, "host"),
+        });
+      }
+
       case "cancelled_guest_refund": {
         return dispatch(guestEmail, {
           subject: "Reserva cancelada",
@@ -1223,7 +1235,9 @@ export class ReservationEmailTemplateService {
     if (Number.isNaN(date.getTime())) {
       return "";
     }
-    const timeZone = timezone || "Europe/Madrid";
+    // "" (empty column) also falls back to Madrid.
+    const timeZone =
+      timezone === undefined || timezone === "" ? "Europe/Madrid" : timezone;
     try {
       const parts = new Intl.DateTimeFormat("es-ES", {
         timeZone,

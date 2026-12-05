@@ -3,7 +3,6 @@ import { TypeOrmModule } from "@nestjs/typeorm";
 
 import { SiteAdditionalServiceEntity } from "../additional-services/entities/site-additional-service.entity";
 import { AvailabilityModule } from "../availability/availability.module";
-import { ProvidersModule } from "../providers/providers.module";
 import { BlocksModule } from "../blocks/blocks.module";
 import { DogSizeEntity } from "../dog-sizes/entities/dog-size.entity";
 import { SiteDogSupplyEntity } from "../dog-supplies/entities/site-dog-supply.entity";
@@ -15,6 +14,7 @@ import { RefundEntity } from "../payments/entities/refund.entity";
 import { ReservationSnapshotEntity } from "../payments/entities/reservation-snapshot.entity";
 import { PaymentsModule } from "../payments/payments.module";
 import { UnitPetPolicyEntity } from "../pet-policies/entities/unit-pet-policy.entity";
+import { ProvidersModule } from "../providers/providers.module";
 import { RoomsModule } from "../rooms/rooms.module";
 import { MysqlService } from "../shared/services/mysql.service";
 import { SiteSettingsEntity } from "../site-wizard/entities/site-settings.entity";
@@ -69,6 +69,7 @@ import { ReservationOccupancyService } from "./services/reservation-occupancy.se
 import { ReservationPayoutService } from "./services/reservation-payout.service";
 import { ReservationQuoteContextService } from "./services/reservation-quote-context.service";
 import { ReservationRefundService } from "./services/reservation-refund.service";
+import { ReservationsAdminListService } from "./services/reservations-admin-list.service";
 import { TravelerIncidentInboxService } from "./services/traveler-incident-inbox.service";
 import { TravelerReservationPanelService } from "./services/traveler-reservation-panel.service";
 import { TravelerReservationPayService } from "./services/traveler-reservation-pay.service";
@@ -159,6 +160,7 @@ import { TravelerReservationPayService } from "./services/traveler-reservation-p
     ReservationNoShowService,
     ReservationHostCannotHostService,
     ReservationHistoryService,
+    ReservationsAdminListService,
     // Host panel read-only occupancy calendar (Reservas tab)
     ReservationOccupancyService,
     // Host panel "Resumen" + "Estadísticas" tabs

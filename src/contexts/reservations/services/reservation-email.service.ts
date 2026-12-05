@@ -272,19 +272,35 @@ export class ReservationEmailService {
       site,
       details,
     );
+    await this.sendReservationEmail(
+      "reservation_confirmed_admin",
+      reservation,
+      site,
+      { ...details, admin_email: bookingAdminRecipients() },
+    );
   }
 
-  /** Provider reservation confirmed: voucher to the traveler. */
+  /** Provider reservation confirmed: voucher to the traveler + notice to V4P admins. */
   async sendProviderReservationConfirmedEmail(
     reservation: ReservationEntity,
     site: Site,
     provider: ReservationEmailProviderDetails,
   ): Promise<void> {
+    const details = {
+      ...(await this.confirmationDetails(reservation)),
+      provider,
+    };
     await this.sendReservationEmail(
       "provider_reservation_confirmed",
       reservation,
       site,
-      { ...(await this.confirmationDetails(reservation)), provider },
+      details,
+    );
+    await this.sendReservationEmail(
+      "reservation_confirmed_admin",
+      reservation,
+      site,
+      { ...details, admin_email: bookingAdminRecipients() },
     );
   }
 
