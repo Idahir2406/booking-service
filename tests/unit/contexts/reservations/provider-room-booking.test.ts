@@ -73,7 +73,10 @@ function liveOffer(netCents: number) {
   };
 }
 
-function rates(netCents: number | null, options: { prebookError?: Error; reason?: string } = {}) {
+function rates(
+  netCents: number | null,
+  options: { prebookError?: Error; reason?: string; prebookNetCents?: number } = {},
+) {
   return {
     findProperty: vi.fn().mockResolvedValue(PROPERTY),
     isBookable: vi.fn().mockReturnValue(true),
@@ -88,7 +91,7 @@ function rates(netCents: number | null, options: { prebookError?: Error; reason?
           prebookId: "PB-1",
           offerId: "OFFER-1",
           hotelId: "lp1",
-          offer: liveOffer(netCents ?? 0),
+          offer: liveOffer(options.prebookNetCents ?? netCents ?? 0),
           priceDifferencePercent: 0,
           cancellationChanged: false,
           boardChanged: false,
@@ -185,19 +188,47 @@ describe("quoteReservation · provider room branch", () => {
     expect(result.provider?.repriced).toBe(false);
   });
 
-  it("below net + min margin reprices and asks for reconfirmation (full quote body)", async () => {
+  it("below net + min margin reprices to the live price WITHOUT reconfirmation (it is the first price shown)", async () => {
+    // The v4p nightly rate (60 €) is only an estimate: the live price for the
+    // stay is what the room list / first quote shows, so it is not a "change".
     const { quote } = quoteService(rates(12_000));
     const result = await quote();
     expect(result.valid).toBe(true);
     expect(result.price_lines?.find(line => line.type === "accommodation")?.amount_cents).toBe(13_800);
     expect(result.provider).toMatchObject({
       repriced: true,
-      requires_reconfirmation: true,
+      requires_reconfirmation: false,
       previous_total_cents: 12_000,
+      quoted_total_cents: 13_800,
       total_cents: 13_800,
     });
-    const accepted = await quote({ accepted_price_cents: 13_800 });
+  });
+
+  it("prebook NET different from the searched one asks for reconfirmation until accepted", async () => {
+    // Search NET 120 € -> shown 138 €; prebook NET 130 € -> 149,50 €.
+    const { quote } = quoteService(rates(12_000, { prebookNetCents: 13_000 }));
+    const result = await quote();
+    expect(result.valid).toBe(true);
+    expect(result.provider).toMatchObject({
+      repriced: true,
+      requires_reconfirmation: true,
+      quoted_total_cents: 13_800,
+      total_cents: 14_950,
+    });
+    const accepted = await quote({ accepted_price_cents: 14_950 });
     expect(accepted.provider?.requires_reconfirmation).toBe(false);
+  });
+
+  it("providerSearchOnly prices from the rates search without prebook", async () => {
+    const providerRates = rates(12_000);
+    const { service } = quoteService(providerRates);
+    const result = await service.quoteReservation(
+      { site_id: SITE_ID, room_id: ROOM_ID, checkin: CHECKIN, checkout: CHECKOUT, guests: 2 } as never,
+      { providerSearchOnly: true },
+    );
+    expect(result.totals?.total_cents).toBe(13_800);
+    expect(result.provider?.requires_reconfirmation).toBe(false);
+    expect(providerRates.prebook).not.toHaveBeenCalled();
   });
 
   it("no live offer -> 409 provider_unavailable_dates; provider down -> 503", async () => {
@@ -252,6 +283,7 @@ describe("checkout · provider room branch", () => {
       repriced: false,
       requires_reconfirmation: false,
       previous_total_cents: 12_000,
+      quoted_total_cents: 12_000,
       total_cents: 12_000,
     };
     if (quote.internal) {

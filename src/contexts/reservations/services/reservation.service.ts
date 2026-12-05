@@ -98,6 +98,7 @@ import { stripeIdempotencyKeys } from "../../stripe/utils/stripe-idempotency.uti
 import { TravelerDogsService } from "../../traveler-dogs/services/traveler-dogs.service";
 import { CheckoutReservationDto } from "../dto/checkout-reservation.dto";
 import { CreateReservationDto } from "../dto/create-reservation.dto";
+import { ProviderRoomPricesDto } from "../dto/provider-room-prices.dto";
 import { QuoteReservationDto } from "../dto/quote-reservation.dto";
 import { ReservationPublicSummaryDto } from "../dto/reservation-public-summary.dto";
 import {
@@ -290,10 +291,16 @@ export interface ProviderQuoteBlock {
   cancellation: ProviderLiveCancellation[];
   /** The v4p price fell under net + min margin and was repriced. */
   repriced: boolean;
-  /** Repriced and not accepted yet: resend with accepted_price_cents. */
+  /**
+   * The provider changed the price between the rates search (the price the
+   * traveler was shown, quoted_total_cents) and the prebook, and the new
+   * total was not accepted yet: resend with accepted_price_cents.
+   */
   requires_reconfirmation: boolean;
-  /** Whole quote total before repricing (cents). */
+  /** Whole quote total before repricing (cents, v4p engine; audit only). */
   previous_total_cents: number;
+  /** Whole quote total from the live rates search: what the traveler saw. */
+  quoted_total_cents: number;
   /** Whole quote total to accept/charge (cents). */
   total_cents: number;
 }
@@ -575,6 +582,12 @@ export interface QuoteReservationOptions {
   >;
   /** Skip the host Stripe Connect read (the stay is already paid). */
   skipHostPaymentCheck?: boolean;
+  /**
+   * Provider rooms: price from the live rates search only (no prebook, so
+   * no offer lock). Used to show room prices before choosing a room; never
+   * for checkout.
+   */
+  providerSearchOnly?: boolean;
 }
 
 /** F-PV7b: where an accepted change moves the reservation. */
@@ -625,6 +638,31 @@ export function providerRateLimitedException(): ServiceUnavailableException {
     message:
       "El proveedor está recibiendo demasiadas consultas. Espera un minuto e inténtalo de nuevo.",
   });
+}
+
+/** One room of the dates-first provider room list (/reservar step 1). */
+export interface ProviderRoomPriceView {
+  room_id: number;
+  available: boolean;
+  /** Whole quote total for the stay (room + board, no dogs/extras), cents. */
+  total_cents: number | null;
+  board_name: string | null;
+  refundable: boolean | null;
+  /**
+   * no_offer | max_guests | dogs_incompatible | provider_rate_limited |
+   * provider_error | invalid
+   */
+  reason: string | null;
+  /** dogs_incompatible: why (dog policy violations, traveler-facing). */
+  dog_messages: string[];
+}
+
+export interface ProviderRoomPrices {
+  nights: number;
+  currency: string;
+  /** Dog policy of the stay (first room that computed one). */
+  dog_policy: PublicDogPolicySummary | null;
+  rooms: ProviderRoomPriceView[];
 }
 
 /** Max span accepted by the public calendar endpoint. */
@@ -959,7 +997,13 @@ export class ReservationService {
     }
     quote.availability_mode = providerSite ? "live" : "calendar";
     if (providerSite) {
-      await this.applyProviderPricing(quote, dto, room, nights);
+      await this.applyProviderPricing(
+        quote,
+        dto,
+        room,
+        nights,
+        options.providerSearchOnly === true,
+      );
     }
     return quote;
   }
@@ -977,6 +1021,7 @@ export class ReservationService {
     dto: QuoteReservationDto,
     room: Awaited<ReturnType<RoomsService["findOneForSite"]>>,
     nights: number,
+    searchOnly = false,
   ): Promise<void> {
     quote.cancellation = null;
     const rates = this.providerRoomRates;
@@ -1013,7 +1058,19 @@ export class ReservationService {
     const offer = found.live.offer;
     let prebook: PrebookResult;
     try {
-      prebook = await rates.prebook(property.provider, offer.offerId);
+      prebook = searchOnly
+        ? {
+            prebookId: "",
+            offerId: offer.offerId,
+            hotelId: null,
+            offer,
+            priceDifferencePercent: 0,
+            cancellationChanged: false,
+            boardChanged: false,
+            termsAndConditions: null,
+            raw: null,
+          }
+        : await rates.prebook(property.provider, offer.offerId);
     } catch (error) {
       if (
         error instanceof ProviderUnavailableError ||
@@ -1055,6 +1112,19 @@ export class ReservationService {
       markupRate,
     });
     const previousTotal = internal.totals.total_cents;
+    // Price the traveler was shown (room list / first quote): the same rule
+    // with the NET of the rates search. Only a different prebook NET (the
+    // provider changed the price meanwhile) asks for reconfirmation; a v4p
+    // nightly rate under the live floor is simply the live price.
+    const searchDecision = decideProviderRoomPrice({
+      accommodationCents,
+      boardCents,
+      netCents: found.live.netCents,
+      minMarginRate,
+      markupRate,
+    });
+    const quotedTotal =
+      previousTotal - accommodationCents + searchDecision.accommodationCents;
     const providerMeta = {
       provider: property.provider,
       provider_room_id: room.provider_room_id ?? null,
@@ -1121,11 +1191,12 @@ export class ReservationService {
       cancellation: toLiveCancellation(policies, markupRate),
       repriced: decision.repriced,
       requires_reconfirmation: needsProviderReconfirmation(
-        decision.repriced,
+        totalCents !== quotedTotal,
         totalCents,
         accepted,
       ),
       previous_total_cents: previousTotal,
+      quoted_total_cents: quotedTotal,
       total_cents: totalCents,
     };
     internal.provider = {
@@ -1147,6 +1218,97 @@ export class ReservationService {
       adults,
       childrenAges,
     };
+  }
+
+  /**
+   * Provider site, dates first (/reservar step 1): live price of every
+   * active room for the stay with the SAME pricing as the quote (default
+   * board, no dogs/extras), from one cached rates search and no prebook.
+   * The later quote only asks to reconfirm if the provider changes it.
+   */
+  async providerRoomPrices(
+    dto: ProviderRoomPricesDto,
+  ): Promise<ProviderRoomPrices> {
+    const checkin = dto.checkin.slice(0, 10);
+    const checkout = dto.checkout.slice(0, 10);
+    const nights = calcNightsUtc(checkin, checkout);
+    const result: ProviderRoomPrices = {
+      nights,
+      currency: envs.CURRENCY.toUpperCase(),
+      dog_policy: null,
+      rooms: [],
+    };
+    const dogs = dto.dogs ?? [];
+    if (nights <= 0) {
+      return result;
+    }
+    const rooms = await this.roomsService.findActiveBySite(dto.site_id);
+    // Sequential on purpose: the first room fills the 2-minute rates cache
+    // (one provider search per hotel/stay), the others reuse it. Rooms that
+    // fail guests or the dog policy are rejected by the v4p quote before any
+    // provider call (applyProviderPricing skips invalid quotes).
+    for (const room of rooms) {
+      const view: ProviderRoomPriceView = {
+        room_id: room.id,
+        available: false,
+        total_cents: null,
+        board_name: null,
+        refundable: null,
+        reason: null,
+        dog_messages: [],
+      };
+      if (room.max_guests > 0 && dto.guests > room.max_guests) {
+        view.reason = "max_guests";
+        result.rooms.push(view);
+        continue;
+      }
+      try {
+        const quote = await this.quoteReservation(
+          {
+            site_id: dto.site_id,
+            room_id: room.id,
+            checkin,
+            checkout,
+            guests: dto.guests,
+            children_ages: dto.children_ages,
+            dogs,
+          },
+          { providerSearchOnly: true },
+        );
+        if (quote.dog_policy && (!result.dog_policy || quote.valid)) {
+          result.dog_policy = quote.dog_policy;
+        }
+        const violations = quote.compatibility?.violations ?? [];
+        if (violations.length > 0) {
+          view.reason = "dogs_incompatible";
+          view.dog_messages = violations.map(violation => violation.message);
+        } else if (quote.valid && quote.provider && quote.totals) {
+          view.available = true;
+          view.total_cents = quote.totals.total_cents;
+          view.board_name = quote.provider.board_name ?? null;
+          view.refundable = quote.provider.refundable ?? null;
+        } else {
+          view.reason = "invalid";
+        }
+      } catch (error) {
+        const code = (
+          (error as { getResponse?: () => unknown }).getResponse?.() as
+            | { code?: unknown }
+            | undefined
+        )?.code;
+        if (code === "provider_unavailable_dates") {
+          view.reason = "no_offer";
+        } else if (code === PROVIDER_RATE_LIMITED_CODE) {
+          view.reason = PROVIDER_RATE_LIMITED_CODE;
+        } else if (code === "provider_unavailable") {
+          view.reason = "provider_error";
+        } else {
+          throw error;
+        }
+      }
+      result.rooms.push(view);
+    }
+    return result;
   }
 
   async checkout(dto: CheckoutReservationDto) {

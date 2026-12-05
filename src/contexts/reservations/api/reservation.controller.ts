@@ -25,6 +25,7 @@ import { ExceptionalRefundRequestDto } from "../dto/exceptional-refund-request.d
 import { FinalizeReservationDto } from "../dto/finalize-reservation.dto";
 import { ReportHostCannotHostDto } from "../dto/host-cannot-host.dto";
 import { ReportNoShowDto } from "../dto/no-show.dto";
+import { ProviderRoomPricesDto } from "../dto/provider-room-prices.dto";
 import { QuoteReservationDto } from "../dto/quote-reservation.dto";
 import { ReservationPublicSummaryDto } from "../dto/reservation-public-summary.dto";
 import { SubmitFeedbackDto } from "../dto/submit-feedback.dto";
@@ -157,6 +158,12 @@ export class ReservationController {
     return toPublicQuote(
       await this.reservationService.quoteReservation(quote_dto),
     );
+  }
+
+  /** Provider site, dates first: live price of every room for the stay. */
+  @Post("provider-room-prices")
+  providerRoomPrices(@Body() dto: ProviderRoomPricesDto) {
+    return this.reservationService.providerRoomPrices(dto);
   }
 
   @Post("checkout")
