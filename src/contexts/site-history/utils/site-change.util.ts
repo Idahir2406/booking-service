@@ -36,6 +36,9 @@ export const SITE_AUDIT_ACTION = {
   // V4P (admino, PHP)
   ADMIN_UPDATED: "site.admin_updated",
   ADMIN_DELETED: "site.admin_deleted",
+  // V4P review (admino > REVISIÓN DE ALOJAMIENTOS, booking listings)
+  REVIEW_APPROVED: "site.review_approved",
+  REVIEW_REJECTED: "site.review_rejected",
 } as const;
 
 export type SiteAuditAction =

@@ -139,6 +139,23 @@ export class SiteSettingsEntity {
   @Column({ type: "datetime", nullable: true })
   wizard_completed_at!: Date | null;
 
+  // Admin review of the submission (utils/site-approval.utils.ts):
+  // NULL (never submitted) | submitted | approved | rejected. Approving
+  // publishes the listing (v4p_jsites1.active = 'S').
+  @Column({ type: "varchar", length: 20, nullable: true })
+  review_status!: string | null;
+
+  @Column({ type: "datetime", nullable: true })
+  reviewed_at!: Date | null;
+
+  /** admino login of the reviewer. */
+  @Column({ type: "varchar", length: 120, nullable: true })
+  reviewed_by!: string | null;
+
+  /** Last rejection reason (shown to the host until the next submission). */
+  @Column({ type: "text", nullable: true })
+  reject_reason!: string | null;
+
   @CreateDateColumn({ type: "datetime", precision: 6 })
   created_at!: Date;
 

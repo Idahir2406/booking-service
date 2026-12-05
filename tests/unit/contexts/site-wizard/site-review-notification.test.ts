@@ -2,6 +2,8 @@ import type { WizardReviewPayload } from "@/src/contexts/site-wizard/types/site-
 
 import { bookingAdminRecipients, envs } from "@/src/contexts/shared/configs/envs";
 import {
+  siteApprovedHostMail,
+  siteRejectedHostMail,
   SiteReviewNotifierService,
   siteSubmittedAdminMail,
 } from "@/src/contexts/site-wizard/services/site-review-notifier.service";
@@ -11,12 +13,19 @@ const SITE_ID = 77;
 const BODY = { accept: true, terms_version: "2026-09", user_id: 5 };
 
 /** Fake site_settings row: wizard_completed_at NULL until the first publish. */
-function setup(options: { submitted?: boolean; notifyFails?: boolean } = {}) {
-  let completedAt: Date | null = options.submitted ? new Date("2026-11-01T10:00:00Z") : null;
+function setup(options: { submitted?: boolean; rejected?: boolean; approved?: boolean; notifyFails?: boolean } = {}) {
+  // Fake site_settings.review_status: null (never submitted) | submitted | approved | rejected.
+  let status: string | null = null;
+  if (options.submitted) status = "submitted";
+  else if (options.approved) status = "approved";
+  else if (options.rejected) status = "rejected";
   const query = vi.fn((sql: string) => {
+    if (sql.startsWith("SELECT")) {
+      return Promise.resolve([{ review_status: status }]);
+    }
     if (sql.startsWith("UPDATE")) {
-      if (completedAt === null) {
-        completedAt = new Date();
+      if (status === null || status === "rejected") {
+        status = "submitted";
         return Promise.resolve({ affectedRows: 1 });
       }
       return Promise.resolve({ affectedRows: 0 });
@@ -63,6 +72,7 @@ describe("own-host wizard publish -> admin review email", () => {
       siteId: SITE_ID,
       siteName: "Casa Rural El Pinar",
       hostEmail: "host@example.com",
+      resubmission: false,
     });
 
     // Double click / retry: already pending, no second email.
@@ -74,6 +84,21 @@ describe("own-host wizard publish -> admin review email", () => {
     const ctx = setup({ submitted: true });
     const result = await ctx.service.publish(SITE_ID, BODY);
     expect(result).toBe(ctx.review);
+    expect(ctx.notifier.notifySubmitted).not.toHaveBeenCalled();
+  });
+
+  it("emails again (as a resubmission) after a rejection", async () => {
+    const ctx = setup({ rejected: true });
+    await ctx.service.publish(SITE_ID, BODY);
+    expect(ctx.notifier.notifySubmitted).toHaveBeenCalledTimes(1);
+    expect(ctx.notifier.notifySubmitted).toHaveBeenCalledWith(
+      expect.objectContaining({ resubmission: true }),
+    );
+  });
+
+  it("an approved (published) listing stays approved and is not re-notified", async () => {
+    const ctx = setup({ approved: true });
+    await ctx.service.publish(SITE_ID, BODY);
     expect(ctx.notifier.notifySubmitted).not.toHaveBeenCalled();
   });
 
@@ -103,8 +128,32 @@ describe("siteSubmittedAdminMail", () => {
     expect(mail.html).toContain("Casa &lt;Pinar&gt;");
     expect(mail.html).toContain("anfitrión propio");
     expect(mail.html).toContain("host@example.com");
-    expect(mail.html).toContain(`admHistorialAlojamiento.php?site_id=${SITE_ID}`);
+    expect(mail.html).toContain(`admRevisionAlojamientos.php?site_id=${SITE_ID}`);
     expect(mail.text).toContain(`Alojamiento #${SITE_ID}`);
+  });
+
+  it("marks a resubmission after a rejection", () => {
+    const mail = siteSubmittedAdminMail({ siteId: SITE_ID, siteName: "Pinar", hostEmail: null, resubmission: true });
+    expect(mail.subject).toBe("Alojamiento reenviado a revisión: Pinar");
+    expect(mail.html).toContain("(sin email)");
+  });
+});
+
+describe("host decision emails", () => {
+  it("approved: published notice with the panel link", () => {
+    const mail = siteApprovedHostMail({ to: "host@example.com", siteName: "Casa <Pinar>" });
+    expect(mail.to).toBe("host@example.com");
+    expect(mail.subject).toBe("Tu alojamiento Casa <Pinar> ya está publicado en Viajes4Patas");
+    expect(mail.html).toContain("Casa &lt;Pinar&gt;");
+    expect(mail.html).toContain("/login");
+  });
+
+  it("rejected: quotes the (escaped) reason and asks to resubmit", () => {
+    const mail = siteRejectedHostMail({ to: "host@example.com", siteName: "Pinar", reason: "Faltan fotos <b>del baño</b>" });
+    expect(mail.subject).toBe("Revisa tu alojamiento Pinar antes de publicarlo");
+    expect(mail.html).not.toContain("<b>del baño</b>");
+    expect(mail.text).toContain("Faltan fotos <b>del baño</b>");
+    expect(mail.text).toContain("Vuelve a enviarlo a revisión");
   });
 });
 

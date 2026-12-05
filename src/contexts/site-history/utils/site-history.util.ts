@@ -64,6 +64,10 @@ const ACTION_LABELS: Readonly<Record<string, string>> = {
     "Condiciones de reserva modificadas",
   [SITE_AUDIT_ACTION.PUBLISHED]:
     "Alojamiento enviado a revisión (términos aceptados)",
+  [SITE_AUDIT_ACTION.REVIEW_APPROVED]:
+    "Revisión aprobada: alojamiento publicado",
+  [SITE_AUDIT_ACTION.REVIEW_REJECTED]:
+    "Revisión rechazada (motivo enviado al anfitrión)",
   [SITE_AUDIT_ACTION.PHOTOS_CHANGED]: "Fotos modificadas",
   [SITE_AUDIT_ACTION.AVAILABILITY_CHANGED]: "Disponibilidad modificada",
   [SITE_AUDIT_ACTION.BLOCK_CREATED]: "Bloqueo de fechas creado",

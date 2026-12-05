@@ -38,6 +38,7 @@ import {
   roundOne,
 } from "../utils/dog-friendly-score.utils";
 import { isMaxPetsAnswered } from "../utils/dog-policy.utils";
+import { SITE_REVIEW_STATUS } from "../utils/site-approval.utils";
 import {
   buildCompleteness,
   isPropertyComplete,
@@ -86,7 +87,8 @@ interface ReviewsRow {
 /**
  * Wizard step 7 ("Revisión"): completeness checklist, Dog Friendly Score
  * and submission for admin review. Publishing only records the submission
- * (terms + wizard_completed_at): v4p_jsites1.active stays under admin control.
+ * (terms + wizard_completed_at + review_status 'submitted'): v4p_jsites1.active
+ * is set by the admin approval (SiteApprovalsService, admino > REVISIÓN).
  */
 @Injectable()
 export class SiteReviewWizardService {
@@ -196,6 +198,9 @@ export class SiteReviewWizardService {
         terms_accepted_at: settings?.terms_accepted_at?.toISOString() ?? null,
         terms_version: settings?.terms_version ?? null,
         active: (siteStatus.active ?? "").trim() === ACTIVE,
+        review_status: settings?.review_status ?? null,
+        reviewed_at: settings?.reviewed_at?.toISOString() ?? null,
+        reject_reason: settings?.reject_reason ?? null,
       },
     };
   }
@@ -216,18 +221,29 @@ export class SiteReviewWizardService {
 
     const table = this.siteSettingsRepository.metadata.tableName;
     const manager = this.siteSettingsRepository.manager;
-    // First submission = this request moves wizard_completed_at from NULL
-    // (row lock: a double click / retry only wins once). Re-submissions keep
-    // updating the terms but do not alert the admin again.
+    // Entering review = this request moves review_status from NULL (never
+    // submitted) or 'rejected' to 'submitted' (row-level atomic UPDATE: a
+    // double click / retry only wins once; see entersReviewOnPublish). A
+    // pending submission is not re-notified and an approved (published)
+    // listing stays approved: re-submissions only refresh the terms.
     await manager.query(
       `INSERT INTO \`${table}\` (site_id, wizard_step) VALUES (?, 1)
        ON DUPLICATE KEY UPDATE site_id = site_id`,
       [siteId],
     );
-    const claimed = await manager.query(
-      `UPDATE \`${table}\` SET wizard_completed_at = NOW()
-       WHERE site_id = ? AND wizard_completed_at IS NULL`,
+    const previous: unknown = await manager.query(
+      `SELECT review_status FROM \`${table}\` WHERE site_id = ? LIMIT 1`,
       [siteId],
+    );
+    const wasRejected =
+      Array.isArray(previous) &&
+      (previous[0] as { review_status?: unknown } | undefined)
+        ?.review_status === SITE_REVIEW_STATUS.REJECTED;
+    const claimed = await manager.query(
+      `UPDATE \`${table}\`
+       SET wizard_completed_at = NOW(), review_status = ?, reject_reason = NULL
+       WHERE site_id = ? AND (review_status IS NULL OR review_status = ?)`,
+      [SITE_REVIEW_STATUS.SUBMITTED, siteId, SITE_REVIEW_STATUS.REJECTED],
     );
     const firstSubmission = affectedRows(claimed) === 1;
     await manager.query(
@@ -245,13 +261,16 @@ export class SiteReviewWizardService {
     );
 
     if (firstSubmission) {
-      await this.notifyAdmin(siteId);
+      await this.notifyAdmin(siteId, wasRejected);
     }
     return this.get(siteId, input.user_id);
   }
 
   /** Admin alert of a new submission; never fails the publish. */
-  private async notifyAdmin(siteId: number): Promise<void> {
+  private async notifyAdmin(
+    siteId: number,
+    resubmission: boolean,
+  ): Promise<void> {
     try {
       const site = await this.legacyDb.queryOne<SiteContactRow>(
         `SELECT name, email FROM ${legacyTableSql(LEGACY_TABLE.SITES1)}
@@ -263,6 +282,7 @@ export class SiteReviewWizardService {
         siteId,
         siteName: name === "" ? `#${siteId}` : name,
         hostEmail: site?.email ?? null,
+        resubmission,
       });
     } catch (error: unknown) {
       this.logger.error(

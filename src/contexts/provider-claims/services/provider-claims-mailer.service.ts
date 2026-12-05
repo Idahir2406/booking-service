@@ -52,6 +52,15 @@ export function adminSiteHistoryUrl(siteId: number): string {
   return `${adminBase()}/php/admHistorialAlojamiento.php?site_id=${siteId}`;
 }
 
+/**
+ * admino unified review queue (REVISIÓN DE ALOJAMIENTOS): approve / reject
+ * both own-host (booking) listings and claimed provider hotels. Every
+ * "pending review" admin email links here.
+ */
+export function adminSiteReviewUrl(siteId: number): string {
+  return `${adminBase()}/php/admRevisionAlojamientos.php?site_id=${siteId}`;
+}
+
 export function hostLoginUrl(): string {
   return `${webBase()}/login`;
 }
@@ -266,11 +275,12 @@ export class ProviderClaimsMailerService {
     siteId: number,
     subject: string,
     lines: readonly string[],
+    url?: string,
   ): Promise<boolean> {
     return this.send(
       {
         to: bookingAdminRecipients(),
-        ...adminMail({ subject, lines, siteId }),
+        ...adminMail({ subject, lines, siteId, url }),
       },
       `Admin "${subject}"`,
     );
@@ -290,9 +300,10 @@ export class ProviderClaimsMailerService {
         "Tipo: hotel importado (Nuitee)",
         `Email del hotel: ${input.email}`,
         initial
-          ? "Revisa la política de perros, la descripción y las fotos y aprueba o rechaza en admProviders."
-          : "La ficha publicada mantiene la política anterior hasta que la apruebes.",
+          ? "Revisa la política de perros, la descripción y las fotos y aprueba o rechaza en Revisión de alojamientos."
+          : "La ficha publicada mantiene la política anterior hasta que la apruebes en Revisión de alojamientos.",
       ],
+      adminSiteReviewUrl(input.siteId),
     );
   }
 

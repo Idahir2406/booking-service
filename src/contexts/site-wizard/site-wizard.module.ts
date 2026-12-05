@@ -28,11 +28,13 @@ import { SiteUnitEntity } from "@/contexts/site-unit/entities/site-unit.entity";
 import { SpeciesEntity } from "@/contexts/species/entities/species.entity";
 import { StripeModule } from "@/contexts/stripe/stripe.module";
 
+import { SiteApprovalsAdminController } from "./api/site-approvals-admin.controller";
 import { SiteWizardController } from "./api/site-wizard.controller";
 import { SiteDescriptionGenerationEntity } from "./entities/site-description-generation.entity";
 import { SiteSettingsEntity } from "./entities/site-settings.entity";
 import { ProviderManagedGuard } from "./guards/provider-managed.guard";
 import { ProviderManagedSiteService } from "./services/provider-managed-site.service";
+import { SiteApprovalsService } from "./services/site-approvals.service";
 import { SiteBookingSettingsWizardService } from "./services/site-booking-settings-wizard.service";
 import { SiteContentWizardService } from "./services/site-content-wizard.service";
 import {
@@ -79,7 +81,7 @@ import { SiteWizardService } from "./services/site-wizard.service";
     SiteHistoryModule,
     StripeModule,
   ],
-  controllers: [SiteWizardController],
+  controllers: [SiteWizardController, SiteApprovalsAdminController],
   providers: [
     SiteWizardService,
     SiteUnitsWizardService,
@@ -94,6 +96,7 @@ import { SiteWizardService } from "./services/site-wizard.service";
     SiteBookingSettingsWizardService,
     SiteReviewWizardService,
     SiteReviewNotifierService,
+    SiteApprovalsService,
     ProviderManagedSiteService,
     ProviderManagedGuard,
   ],

@@ -361,7 +361,7 @@ describe("submit / review lifecycle", () => {
     expect(ctx.mailer.sendAdminSubmitted).toHaveBeenCalledTimes(1);
   });
 
-  it("builds the admin 'enviada a revisión' email with type, hotel email and admProviders link", async () => {
+  it("builds the admin 'enviada a revisión' email with type, hotel email and review queue link", async () => {
     const enqueue = vi.fn(() => Promise.resolve({ queued: true }));
     const previous = envs.NODE_ENV;
     Object.assign(envs, { NODE_ENV: "production" });
@@ -373,7 +373,7 @@ describe("submit / review lifecycle", () => {
       expect(sent.subject).toBe("Ficha de hotel enviada a revisión: Hotel Sol");
       expect(sent.html).toContain("hotel importado (Nuitee)");
       expect(sent.html).toContain("reservas@hotelsol.es");
-      expect(sent.html).toContain(`admProviders.php?site_id=${SITE_ID}`);
+      expect(sent.html).toContain(`admRevisionAlojamientos.php?site_id=${SITE_ID}`);
     } finally {
       Object.assign(envs, { NODE_ENV: previous });
     }

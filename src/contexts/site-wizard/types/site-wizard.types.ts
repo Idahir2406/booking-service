@@ -327,6 +327,11 @@ export interface WizardReviewStatus {
   terms_version: string | null;
   /** v4p_jsites1.active = 'S' (set by admin, never by the wizard). */
   active: boolean;
+  /** Admin review (site_settings.review_status): null | submitted | approved | rejected. */
+  review_status: string | null;
+  reviewed_at: string | null;
+  /** Last rejection reason (null once the host submits again). */
+  reject_reason: string | null;
 }
 
 /** Step 7 "Revisión". */
