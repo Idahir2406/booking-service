@@ -8,6 +8,7 @@ import {
 
 import { envs } from "../shared/configs/envs";
 import { InternalApiKeyGuard } from "../shared/guards/internal-api-key.guard";
+import { renderEmailLayout } from "../shared/utils/email-layout.util";
 import { SendTestMailDto } from "./dto/send-test-mail.dto";
 import { MailQueueService } from "./mail-queue.service";
 
@@ -31,7 +32,10 @@ export class MailController {
     const subject = dto.subject ?? "Test email booking API";
     const html =
       dto.html ??
-      `<p>Test email from booking API at ${new Date().toISOString()}</p>`;
+      renderEmailLayout({
+        title: subject,
+        bodyHtml: `<p>Test email from booking API at ${new Date().toISOString()}</p>`,
+      });
 
     const result = await this.mailQueueService.enqueue({
       to,

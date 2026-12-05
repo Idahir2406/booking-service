@@ -14,6 +14,15 @@ import { Injectable, Logger } from "@nestjs/common";
 import { timezoneLabel } from "../../payments/domain/cancellation-policy";
 import { bookingAdminRecipients } from "../../shared/configs/envs";
 import {
+  emailAmountRows,
+  emailButton,
+  emailCard,
+  emailDetailRows,
+  emailQuote,
+  emailSectionTitle,
+  renderEmailLayout,
+} from "../../shared/utils/email-layout.util";
+import {
   INCIDENT_MESSAGE_EMAIL,
   INCIDENT_MESSAGE_EVENT,
 } from "../types/reservation-email.types";
@@ -90,6 +99,15 @@ interface ReservationBlock {
   html: string;
 }
 
+/** Plain-text outros are wrapped in a paragraph; HTML ones go as they are. */
+function outroHtml(outro: string): string {
+  const value = outro.trim();
+  if (value === "") {
+    return "";
+  }
+  return value.startsWith("<") ? value : `<p>${value}</p>`;
+}
+
 interface DispatchConfig {
   subject: string;
   intro: string;
@@ -121,10 +139,15 @@ export class ReservationEmailTemplateService {
         );
         return null;
       }
+      const subject = `${config.subject} ${block.resCode}`;
       return {
         to,
-        subject: `${config.subject} ${block.resCode}`,
-        html: this.buildBody(block, config),
+        subject,
+        html: renderEmailLayout({
+          title: subject,
+          heading: config.subject,
+          bodyHtml: this.buildBody(block, config),
+        }),
         roleLabel: config.roleLabel,
       };
     };
@@ -190,7 +213,7 @@ export class ReservationEmailTemplateService {
         const feedbackUrl = (payload.feedback_url ?? "").trim();
         let linkHtml = "";
         if (feedbackUrl !== "") {
-          linkHtml = `<p><a href="${this.escapeHtml(feedbackUrl)}">${this.escapeHtml("Valorar tu estancia")}</a></p><br>`;
+          linkHtml = emailButton(feedbackUrl, "Valorar tu estancia");
         }
         return dispatch(guestEmail, {
           subject: "Cuéntanos tu experiencia",
@@ -339,7 +362,7 @@ export class ReservationEmailTemplateService {
           subject: "Reembolso no completado",
           intro:
             "No hemos podido completar tu reembolso. Nuestro equipo lo revisará.",
-          outro: err === "" ? "" : err,
+          outro: err === "" ? "" : `<p>${this.escapeHtml(err)}</p>`,
           roleLabel: "huésped",
         });
       }
@@ -536,10 +559,7 @@ export class ReservationEmailTemplateService {
           payload.timezone,
         );
         const payUrl = (payload.pay_url ?? "").trim();
-        const link =
-          payUrl === ""
-            ? ""
-            : `<p><a href="${this.escapeHtml(payUrl)}">Pagar reserva</a></p><br>`;
+        const link = payUrl === "" ? "" : emailButton(payUrl, "Pagar reserva");
         return dispatch(guestEmail, {
           subject: "No hemos podido cobrar tu reserva",
           intro:
@@ -652,15 +672,7 @@ export class ReservationEmailTemplateService {
     if (details.board_name) {
       rows.push(["Régimen", details.board_name]);
     }
-    let html = rows
-      .map(
-        ([label, value]) =>
-          `${this.escapeHtml(label)}: <strong>${this.escapeHtml(value)}</strong><br>`,
-      )
-      .join("");
-    if (html !== "") {
-      html += "<br>";
-    }
+    let html = rows.length > 0 ? emailCard(emailDetailRows(rows)) : "";
     const taxes = details.taxes_at_property ?? [];
     if (taxes.length > 0) {
       html += `<p><strong>${this.escapeHtml("A pagar en el alojamiento")}</strong></p><ul>`;
@@ -771,18 +783,20 @@ export class ReservationEmailTemplateService {
       ]);
     }
 
-    let html = `<p>${this.escapeHtml(intro)}</p>`;
-    html += rows
-      .map(
-        ([label, value]) =>
-          `${this.escapeHtml(label)}: <strong>${this.escapeHtml(value)}</strong><br>`,
-      )
-      .join("");
+    let body = `<p>${this.escapeHtml(intro)}</p>`;
+    if (rows.length > 0) {
+      body += emailCard(emailDetailRows(rows));
+    }
     let text = `${intro}\n\n${rows.map(([label, value]) => `${label}: ${value}`).join("\n")}\n`;
     if (!forAdmin) {
-      html += `<br><p>${this.escapeHtml(STRIPE_CHECK_HINT)}</p>`;
+      body += `<p>${this.escapeHtml(STRIPE_CHECK_HINT)}</p>`;
       text += `\n${STRIPE_CHECK_HINT}\n`;
     }
+    const html = renderEmailLayout({
+      title: subject,
+      heading: subject,
+      bodyHtml: body,
+    });
     return { to, subject, html, text, roleLabel };
   }
 
@@ -791,7 +805,7 @@ export class ReservationEmailTemplateService {
     if (value === "") {
       return "";
     }
-    return `<div style="white-space:pre-wrap;border-left:3px solid #395b50;padding:8px 12px;background:#f5f5f5">${this.escapeHtml(value)}</div><br>`;
+    return emailQuote(value);
   }
 
   /**
@@ -899,21 +913,21 @@ export class ReservationEmailTemplateService {
       }
     }
 
-    let html = `<p>${this.escapeHtml(intro)}</p>`;
-    html += rows
-      .map(
-        ([label, value]) =>
-          `${this.escapeHtml(label)}: <strong>${this.escapeHtml(value)}</strong><br>`,
-      )
-      .join("");
-    html += `<br><p><strong>${this.escapeHtml(bodyTitle)}</strong></p>`;
-    html += `<div style="white-space:pre-wrap;border-left:3px solid #395b50;padding:8px 12px;background:#f5f5f5">${this.escapeHtml(payload.body)}</div><br>`;
+    let body = `<p>${this.escapeHtml(intro)}</p>`;
+    body += emailCard(emailDetailRows(rows));
+    body += emailSectionTitle(bodyTitle);
+    body += emailQuote(payload.body);
     if (link !== "") {
-      html += `<p><a href="${this.escapeHtml(link)}">${this.escapeHtml(linkLabel)}</a></p>`;
+      body += emailButton(link, linkLabel);
     }
     if (!forAdmin) {
-      html += `<p>${this.escapeHtml(replyHint)}</p>`;
+      body += `<p>${this.escapeHtml(replyHint)}</p>`;
     }
+    const html = renderEmailLayout({
+      title: subject,
+      preheader: intro,
+      bodyHtml: body,
+    });
 
     let text = `${intro}\n\n`;
     text += rows.map(([label, value]) => `${label}: ${value}`).join("\n");
@@ -1100,22 +1114,21 @@ export class ReservationEmailTemplateService {
     const lines = payload.price_lines ?? [];
     if (lines.length > 0) {
       html += `<p><strong>${this.escapeHtml("Desglose del precio")}</strong></p>`;
-      html +=
-        '<table cellpadding="4" cellspacing="0" style="border-collapse:collapse">';
-      for (const line of lines) {
+      const amountRows: [string, string][] = lines.map(line => {
         const label = line.detail
           ? `${line.description} (${line.detail})`
           : line.description;
         const optional = line.is_optional ? " · opcional" : "";
-        html += `<tr><td>${this.escapeHtml(label + optional)}</td><td style="text-align:right"><strong>${this.escapeHtml(this.money(line.amount_cents))}</strong></td></tr>`;
-      }
-      if (payload.total_cents !== undefined) {
-        const totalLabel = chargePending
-          ? "Total de la reserva"
-          : "Total pagado";
-        html += `<tr><td><strong>${totalLabel}</strong></td><td style="text-align:right"><strong>${this.escapeHtml(this.money(payload.total_cents))}</strong></td></tr>`;
-      }
-      html += "</table><br>";
+        return [label + optional, this.money(line.amount_cents)];
+      });
+      const totalRow: [string, string] | undefined =
+        payload.total_cents === undefined
+          ? undefined
+          : [
+              chargePending ? "Total de la reserva" : "Total pagado",
+              this.money(payload.total_cents),
+            ];
+      html += emailAmountRows(amountRows, totalRow);
     }
     const deposit = payload.deposit ?? null;
     if (deposit?.required && deposit.message) {
@@ -1170,14 +1183,13 @@ export class ReservationEmailTemplateService {
   }
 
   private buildBody(block: ReservationBlock, config: DispatchConfig): string {
-    let body = "";
-    body += config.intro + "<br><br>";
-    body += block.html;
+    let body = `<p>${config.intro}</p>`;
+    body += emailCard(block.html, "Datos de la reserva");
     if (config.extraHtml) {
       body += config.extraHtml;
     }
     if (config.outro) {
-      body += config.outro;
+      body += outroHtml(config.outro);
     }
     return body;
   }
@@ -1201,26 +1213,28 @@ export class ReservationEmailTemplateService {
     const checkoutFmt = this.formatDate(checkout);
     const totalFmt = `${total.toLocaleString("es-ES", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
 
-    let html = "";
-    html += `Código: <strong>${this.escapeHtml(resCode)}</strong><br><br>`;
-    html += `Alojamiento: <strong>${this.escapeHtml(siteName || "Alojamiento")}</strong><br><br>`;
-
+    const rows: [string, string][] = [
+      ["Código", resCode],
+      ["Alojamiento", siteName || "Alojamiento"],
+    ];
     if (guestName !== "") {
-      html += `Nombre: <strong>${this.escapeHtml(guestName)}</strong><br><br>`;
+      rows.push(["Nombre", guestName]);
     }
     if (guestPhone !== "") {
-      html += `Teléfono: <strong>${this.escapeHtml(guestPhone)}</strong><br><br>`;
+      rows.push(["Teléfono", guestPhone]);
     }
     if (guestEmail !== "") {
-      html += `Email: <strong>${this.escapeHtml(guestEmail)}</strong><br><br>`;
+      rows.push(["Email", guestEmail]);
     }
-    html += `Entrada: <strong>${this.escapeHtml(checkinFmt)}</strong>&nbsp;&nbsp;`;
-    html += `Salida: <strong>${this.escapeHtml(checkoutFmt)}</strong><br><br>`;
-    html += `Huéspedes: <strong>${guests}</strong>&nbsp;&nbsp;`;
-    html += `Mascotas: <strong>${pets}</strong><br><br>`;
-    html += `Total: <strong>${this.escapeHtml(totalFmt)}</strong><br><br>`;
+    rows.push(
+      ["Entrada", checkinFmt],
+      ["Salida", checkoutFmt],
+      ["Huéspedes", String(guests)],
+      ["Mascotas", String(pets)],
+      ["Total", totalFmt],
+    );
 
-    return { resCode, totalFmt, html };
+    return { resCode, totalFmt, html: emailDetailRows(rows) };
   }
 
   /** Fase 4: "dd/mm/aaaa a las HH:MM (hora de Madrid)" in the site timezone. */

@@ -20,6 +20,10 @@ import { MailQueueService } from "../../mail/mail-queue.service";
 import { ReservationEconomicsService } from "../../payments/services/reservation-economics.service";
 import { bookingAdminRecipients, envs } from "../../shared/configs/envs";
 import {
+  renderEmailLayout,
+  withEmailDevBanner,
+} from "../../shared/utils/email-layout.util";
+import {
   formatScheduleText,
   type SiteSchedule,
 } from "../../site-wizard/utils/site-schedule.utils";
@@ -158,11 +162,10 @@ export class ReservationEmailService {
       };
     }
 
-    const devBanner = `<p><em>Destinatario real: ${this.escapeHtml(intendedEmail)}</em></p>`;
     return {
       to: envs.BOOKING_DEV_EMAIL,
       subject: `[DEV ${built.roleLabel} → ${intendedEmail}] ${built.subject}`,
-      html: devBanner + built.html,
+      html: withEmailDevBanner(built.html, intendedEmail),
       ...(built.text
         ? { text: `Destinatario real: ${intendedEmail}\n\n${built.text}` }
         : {}),
@@ -348,11 +351,16 @@ export class ReservationEmailService {
       const items = lines
         .map(line => `<li>${this.escapeHtml(line)}</li>`)
         .join("");
+      const subject = `Precio recalculado en una reserva: ${String(site.name ?? "tu alojamiento")}`;
       const result = await this.mailQueueService.enqueue(
         this.resolveRecipient({
           to,
-          subject: `Precio recalculado en una reserva: ${String(site.name ?? "tu alojamiento")}`,
-          html: `<p>Una reserva de tu alojamiento se ha cobrado con un precio recalculado porque el precio de la habitación quedaba por debajo de la tarifa del proveedor más el margen mínimo.</p><ul>${items}</ul><p>Revisa el precio por noche en el paso Espacios del asistente.</p>`,
+          subject,
+          html: renderEmailLayout({
+            title: subject,
+            heading: subject,
+            bodyHtml: `<p>Una reserva de tu alojamiento se ha cobrado con un precio recalculado porque el precio de la habitación quedaba por debajo de la tarifa del proveedor más el margen mínimo.</p><ul>${items}</ul><p>Revisa el precio por noche en el paso Espacios del asistente.</p>`,
+          }),
           text: lines.join("\n"),
           roleLabel: "anfitrión",
         }),

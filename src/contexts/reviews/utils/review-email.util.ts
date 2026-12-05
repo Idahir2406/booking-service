@@ -1,4 +1,13 @@
 import { envs } from "../../shared/configs/envs";
+import {
+  emailButton,
+  emailCard,
+  emailDetailRows,
+  emailQuote,
+  emailSectionTitle,
+  renderEmailLayout,
+  withEmailDevBanner,
+} from "../../shared/utils/email-layout.util";
 
 /**
  * Review emails (2026-11-27). Pure builders: every user value is escaped in
@@ -63,10 +72,6 @@ function escapeHtml(value: string): string {
     .replaceAll('"', "&quot;");
 }
 
-function quoteHtml(value: string): string {
-  return `<div style="white-space:pre-wrap;border-left:3px solid #395b50;padding:8px 12px;background:#f5f5f5">${escapeHtml(value)}</div><br>`;
-}
-
 function formatDay(iso: string | null | undefined): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso ?? "");
   return match ? `${match[3]}/${match[2]}/${match[1]}` : "";
@@ -108,21 +113,24 @@ interface Section {
   outro?: string;
 }
 
-function render(section: Section, link: string): { html: string; text: string } {
+function render(
+  section: Section,
+  link: string,
+): { html: string; text: string } {
   let html = `<p>${escapeHtml(section.intro)}</p>`;
   let text = `${section.intro}\n\n`;
-  for (const [label, value] of section.rows) {
-    if (value === "") {
-      continue;
-    }
-    html += `${escapeHtml(label)}: <strong>${escapeHtml(value)}</strong><br>`;
+  const rows = section.rows.filter(([, value]) => value !== "");
+  for (const [label, value] of rows) {
     text += `${label}: ${value}\n`;
   }
+  if (rows.length > 0) {
+    html += emailCard(emailDetailRows(rows));
+  }
   if (section.quote) {
-    html += `<br><p><strong>${escapeHtml(section.quoteTitle ?? "")}</strong></p>${quoteHtml(section.quote)}`;
+    html += `${emailSectionTitle(section.quoteTitle ?? "")}${emailQuote(section.quote)}`;
     text += `\n${section.quoteTitle ?? ""}\n${section.quote}\n`;
   }
-  html += `<p><a href="${escapeHtml(link)}">${escapeHtml(section.cta)}</a></p>`;
+  html += emailButton(link, section.cta);
   text += `\n${section.cta}: ${link}\n`;
   if (section.outro) {
     html += `<p>${escapeHtml(section.outro)}</p>`;
@@ -229,7 +237,12 @@ export function buildReviewEmail(
       return null;
     }
   }
-  const { html, text } = render(section, payload.link);
+  const { html: body, text } = render(section, payload.link);
+  const html = renderEmailLayout({
+    title: subject,
+    preheader: section.intro,
+    bodyHtml: body,
+  });
   return { to, subject, html, text, roleLabel };
 }
 
@@ -251,7 +264,7 @@ export function resolveReviewRecipient(built: BuiltReviewEmail): {
   return {
     to: envs.BOOKING_DEV_EMAIL,
     subject: `[DEV ${built.roleLabel} → ${built.to}] ${built.subject}`,
-    html: `<p><em>Destinatario real: ${escapeHtml(built.to)}</em></p>${built.html}`,
+    html: withEmailDevBanner(built.html, built.to),
     text: `Destinatario real: ${built.to}\n\n${built.text}`,
   };
 }

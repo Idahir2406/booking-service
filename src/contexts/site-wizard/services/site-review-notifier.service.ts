@@ -8,8 +8,8 @@ import { MailQueueService } from "@/contexts/mail/mail-queue.service";
 import {
   adminMail,
   adminSiteHistoryUrl,
-  escapeHtml,
 } from "@/contexts/provider-claims/services/provider-claims-mailer.service";
+import { withEmailDevBanner } from "@/contexts/shared/utils/email-layout.util";
 
 export interface SiteSubmittedInput {
   siteId: number;
@@ -63,7 +63,7 @@ export class SiteReviewNotifierService {
           : `[DEV → ${message.to}] ${message.subject}`,
         html: production
           ? message.html
-          : `<p><em>Destinatario real: ${escapeHtml(message.to)}</em></p>${message.html}`,
+          : withEmailDevBanner(message.html, message.to),
         text: message.text,
       });
       if (!result.queued) {

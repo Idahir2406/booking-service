@@ -7,6 +7,10 @@ import { MailQueueService } from "../../mail/mail-queue.service";
 import { ReservationEmailService } from "../../reservations/services/reservation-email.service";
 import { bookingAdminRecipients, envs } from "../../shared/configs/envs";
 import { MysqlService } from "../../shared/services/mysql.service";
+import {
+  renderEmailLayout,
+  withEmailDevBanner,
+} from "../../shared/utils/email-layout.util";
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -99,7 +103,12 @@ export class ProviderNotifierService {
     const intended = bookingAdminRecipients();
     const production = envs.NODE_ENV === "production";
     const items = lines.map(line => `<li>${escapeHtml(line)}</li>`).join("");
-    const html = `${production ? "" : `<p><em>Destinatario real: ${escapeHtml(intended)}</em></p>`}<p>${escapeHtml(subject)}</p><ul>${items}</ul>`;
+    const layout = renderEmailLayout({
+      title: subject,
+      heading: subject,
+      bodyHtml: `<ul>${items}</ul>`,
+    });
+    const html = production ? layout : withEmailDevBanner(layout, intended);
     try {
       await this.mailQueue.enqueue({
         to: production ? intended : envs.BOOKING_DEV_EMAIL,

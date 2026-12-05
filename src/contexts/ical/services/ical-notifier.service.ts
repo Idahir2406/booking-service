@@ -11,6 +11,10 @@ import {
   LEGACY_TABLE,
   legacyTableSql,
 } from "../../shared/legacy-db/legacy-tables";
+import {
+  renderEmailLayout,
+  withEmailDevBanner,
+} from "../../shared/utils/email-layout.util";
 import { ICAL_FEED_SOURCE_LABEL } from "../domain/ical.constants";
 
 export interface IcalSite {
@@ -142,16 +146,18 @@ export class IcalNotifierService {
     lines: readonly string[],
   ): Promise<boolean> {
     const production = envs.NODE_ENV === "production";
-    const body = lines.map(line => `<p>${escapeHtml(line)}</p>`).join("");
+    const body = renderEmailLayout({
+      title: subject,
+      heading: subject,
+      bodyHtml: lines.map(line => `<p>${escapeHtml(line)}</p>`).join(""),
+    });
     let sent = false;
     for (const to of intended) {
       try {
         const result = await this.mailQueue.enqueue({
           to: production ? to : envs.BOOKING_DEV_EMAIL,
           subject: production ? subject : `[DEV → ${to}] ${subject}`,
-          html: production
-            ? body
-            : `<p><em>Destinatario real: ${escapeHtml(to)}</em></p>${body}`,
+          html: production ? body : withEmailDevBanner(body, to),
           text: lines.join("\n"),
         });
         sent = sent || result.queued;

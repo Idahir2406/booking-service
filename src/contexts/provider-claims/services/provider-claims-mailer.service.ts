@@ -3,6 +3,12 @@ import { Injectable, Logger } from "@nestjs/common";
 import { MailQueueService } from "../../mail/mail-queue.service";
 import { bookingAdminRecipients, envs } from "../../shared/configs/envs";
 import {
+  emailButton,
+  emailQuote,
+  renderEmailLayout,
+  withEmailDevBanner,
+} from "../../shared/utils/email-layout.util";
+import {
   CONTENT_CHANGE,
   type ContentChange,
   REVIEW_KIND,
@@ -58,11 +64,12 @@ const DATE_FORMAT = new Intl.DateTimeFormat("es-ES", {
 });
 
 function button(href: string, label: string): string {
-  return `<p style="margin:24px 0"><a href="${escapeHtml(href)}" style="background:#e0752d;color:#ffffff;padding:12px 22px;border-radius:6px;text-decoration:none;font-weight:bold">${escapeHtml(label)}</a></p>`;
+  return emailButton(href, label);
 }
 
-function layout(body: string): string {
-  return `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#333333;max-width:600px">${body}<p style="margin-top:32px;color:#777777;font-size:13px">Viajes4Patas</p></div>`;
+/** Shared V4P layout; the subject is the title and the inbox fallback. */
+function layout(body: string, subject: string): string {
+  return renderEmailLayout({ title: subject, bodyHtml: body });
 }
 
 export interface MailMessage {
@@ -103,6 +110,7 @@ ${button(url, "Activar mi ficha")}
 <p>El enlace es personal, de un solo uso y caduca el <strong>${escapeHtml(expires)}</strong>.</p>
 <p>El precio, la disponibilidad y la cancelación no se configuran aquí: se muestran en vivo desde tu channel manager o mayorista.</p>
 <p>Si el botón no funciona, copia este enlace en el navegador:<br>${escapeHtml(url)}</p>`,
+    subject,
   );
   const text = [
     "Hola,",
@@ -134,6 +142,7 @@ export function publishedMail(input: {
     `<p>Hola,</p>${lead}
 <p>Puedes entrar en tu panel para actualizar la descripción, las fotos o la política de perros. Los cambios en la política de perros se revisan antes de publicarse.</p>
 ${button(hostLoginUrl(), "Entrar en mi panel")}`,
+    subject,
   );
   return {
     to: input.to,
@@ -150,7 +159,6 @@ export function rejectedMail(input: {
   kind: ReviewKind;
 }): MailMessage {
   const name = escapeHtml(input.siteName);
-  const reason = escapeHtml(input.reason).replaceAll("\n", "<br>");
   const initial = input.kind === REVIEW_KIND.INITIAL;
   const subject = initial
     ? `Revisa la ficha de ${input.siteName} antes de publicarla`
@@ -158,9 +166,10 @@ export function rejectedMail(input: {
   const html = layout(
     `<p>Hola,</p>
 <p>Hemos revisado ${initial ? "la ficha" : "los cambios de la política de perros"} de <strong>${name}</strong> y necesitamos que corrijas lo siguiente:</p>
-<blockquote style="border-left:4px solid #e0752d;margin:16px 0;padding:8px 16px;background:#fdf3ec">${reason}</blockquote>
+${emailQuote(input.reason)}
 <p>Cuando lo tengas, vuelve a enviarla a revisión desde tu panel.</p>
 ${button(hostLoginUrl(), "Entrar en mi panel")}`,
+    subject,
   );
   return {
     to: input.to,
@@ -178,11 +187,14 @@ export function adminMail(input: {
   url?: string;
 }): Omit<MailMessage, "to"> {
   const url = input.url ?? adminProvidersUrl(input.siteId);
-  const items = input.lines.map(line => `<li>${escapeHtml(line)}</li>`).join("");
+  const items = input.lines
+    .map(line => `<li>${escapeHtml(line)}</li>`)
+    .join("");
   return {
     subject: input.subject,
     html: layout(
       `<p>${escapeHtml(input.subject)}</p><ul>${items}</ul>${button(url, "Abrir en admino")}`,
+      input.subject,
     ),
     text: `${input.lines.join("\n")}\n\n${url}`,
   };
@@ -191,7 +203,8 @@ export function adminMail(input: {
 const CONTENT_CHANGE_LABEL: Readonly<Record<ContentChange, string>> = {
   [CONTENT_CHANGE.DESCRIPTION]: "la descripción",
   [CONTENT_CHANGE.PHOTOS]: "las fotos",
-  [CONTENT_CHANGE.DOG_POLICY]: "la política de perros (se aplica ya, sin revisión)",
+  [CONTENT_CHANGE.DOG_POLICY]:
+    "la política de perros (se aplica ya, sin revisión)",
 };
 
 export interface SiteRef {
@@ -220,7 +233,7 @@ export class ProviderClaimsMailerService {
           : `[DEV → ${message.to}] ${message.subject}`,
         html: production
           ? message.html
-          : `<p><em>Destinatario real: ${escapeHtml(message.to)}</em></p>${message.html}`,
+          : withEmailDevBanner(message.html, message.to),
         text: message.text,
       });
       return result.queued;
@@ -255,7 +268,10 @@ export class ProviderClaimsMailerService {
     lines: readonly string[],
   ): Promise<boolean> {
     return this.send(
-      { to: bookingAdminRecipients(), ...adminMail({ subject, lines, siteId }) },
+      {
+        to: bookingAdminRecipients(),
+        ...adminMail({ subject, lines, siteId }),
+      },
       `Admin "${subject}"`,
     );
   }
@@ -290,7 +306,7 @@ export class ProviderClaimsMailerService {
         `Alojamiento #${input.siteId}: ${input.siteName}`,
         `Email invitado: ${input.email}`,
         `Motivo: ${input.reason}`,
-        "Si procede, usa \"Reenviar\" en admProviders.",
+        'Si procede, usa "Reenviar" en admProviders.',
       ],
     );
   }
