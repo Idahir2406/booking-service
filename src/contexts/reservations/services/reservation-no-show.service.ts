@@ -23,6 +23,7 @@ import {
   adminActorAuditId,
   type IncidentAdminActor,
 } from "../utils/incident-admin.util";
+import { isProviderReservation } from "../utils/provider-reservation.util";
 import {
   type ReservationNoShowQuote,
   resolveNoShowQuote,
@@ -85,6 +86,12 @@ function cleanNote(note: string | undefined | null): string | null {
  *      blocked -> held, reservation finalized with an immediate feedback
  *      deadline so the 15-min cron transfers the rest to the host;
  *    - reject: payout blocked -> held, reservation stays confirmed.
+ *
+ * Provider (nuitee) reservations: there is no host payout (payout_status stays
+ * NULL) and V4P already paid Nuitee, which keeps the money on a no-show. So
+ * the report does not touch the payout (the open incident alone stops the
+ * auto-finalize) and a confirmation refunds nothing automatically: any refund
+ * Nuitee grants is handled by hand afterwards.
  */
 @Injectable()
 export class ReservationNoShowService {
@@ -157,19 +164,21 @@ export class ReservationNoShowService {
           }),
         );
 
-        await this.economics.transitionPayout(
-          manager,
-          reservation,
-          PAYOUT_STATUS.BLOCKED,
-          actors.host(siteId),
-          {
-            metadata: {
-              trigger: "host_no_show",
-              incident_id: incident.id,
-              dispute_id: dispute.id,
+        if (!isProviderReservation(reservation)) {
+          await this.economics.transitionPayout(
+            manager,
+            reservation,
+            PAYOUT_STATUS.BLOCKED,
+            actors.host(siteId),
+            {
+              metadata: {
+                trigger: "host_no_show",
+                incident_id: incident.id,
+                dispute_id: dispute.id,
+              },
             },
-          },
-        );
+          );
+        }
         const saved = await manager
           .getRepository(ReservationEntity)
           .save(reservation);
@@ -201,6 +210,14 @@ export class ReservationNoShowService {
   ): Promise<ReservationNoShowQuote & { host_amount_cents: number }> {
     const snapshot = await this.loadSnapshot(reservation);
     const quote = resolveNoShowQuote(reservation, snapshot);
+    if (isProviderReservation(reservation)) {
+      return {
+        ...quote,
+        penalty_cents: quote.paid_cents,
+        refund_cents: 0,
+        host_amount_cents: 0,
+      };
+    }
     const refundedAfter =
       Math.round(Number(reservation.amount_refunded ?? 0) * 100) +
       quote.refund_cents;
@@ -249,7 +266,10 @@ export class ReservationNoShowService {
 
         let refundCents = 0;
         let refundId: string | null = null;
-        if (decision === NO_SHOW_DECISION.CONFIRM) {
+        if (
+          decision === NO_SHOW_DECISION.CONFIRM &&
+          !isProviderReservation(reservation)
+        ) {
           const snapshot = await this.loadSnapshot(reservation, manager);
           const quote = resolveNoShowQuote(reservation, snapshot);
           if (quote.refund_cents > 0) {

@@ -136,7 +136,12 @@ describe("ReservationNoShowService.reportByHost", () => {
     const target = await addReservation();
     const other = await addReservation();
 
-    const result = await service.reportByHost(target.id, SITE, " No vino ", NOW);
+    const result = await service.reportByHost(
+      target.id,
+      SITE,
+      " No vino ",
+      NOW,
+    );
 
     expect(result.payout_status).toBe("blocked");
     expect((await reservation(target.id)).payout_status).toBe("blocked");
@@ -163,7 +168,10 @@ describe("ReservationNoShowService.reportByHost", () => {
 
   it("rejects before check-in, other sites and duplicates", async () => {
     const { service, addReservation } = createFixture();
-    const future = await addReservation({ checkin: "2026-09-01", checkout: "2026-09-03" });
+    const future = await addReservation({
+      checkin: "2026-09-01",
+      checkout: "2026-09-03",
+    });
     const target = await addReservation();
 
     await expect(
@@ -192,7 +200,12 @@ describe("ReservationNoShowService.resolveByAdmin", () => {
     } = createFixture();
     const target = await addReservation();
     await addSnapshot(target.id);
-    const { incident_id } = await service.reportByHost(target.id, SITE, null, NOW);
+    const { incident_id } = await service.reportByHost(
+      target.id,
+      SITE,
+      null,
+      NOW,
+    );
 
     const result = await service.resolveByAdmin(
       incident_id,
@@ -233,7 +246,12 @@ describe("ReservationNoShowService.resolveByAdmin", () => {
     const { service, payoutService, addReservation, reservation } =
       createFixture();
     const target = await addReservation();
-    const { incident_id } = await service.reportByHost(target.id, SITE, null, NOW);
+    const { incident_id } = await service.reportByHost(
+      target.id,
+      SITE,
+      null,
+      NOW,
+    );
 
     const result = await service.resolveByAdmin(
       incident_id,
@@ -259,7 +277,12 @@ describe("ReservationNoShowService.resolveByAdmin", () => {
   it("keeps the payout blocked while another dispute is open", async () => {
     const { store, service, addReservation, reservation } = createFixture();
     const target = await addReservation();
-    const { incident_id } = await service.reportByHost(target.id, SITE, null, NOW);
+    const { incident_id } = await service.reportByHost(
+      target.id,
+      SITE,
+      null,
+      NOW,
+    );
     await store.repository(ReservationDisputeEntity).save({
       reservation_id: target.id,
       source: "stripe",
@@ -269,5 +292,76 @@ describe("ReservationNoShowService.resolveByAdmin", () => {
     await service.resolveByAdmin(incident_id, "reject", null, null, NOW);
 
     expect((await reservation(target.id)).payout_status).toBe("blocked");
+  });
+});
+
+describe("ReservationNoShowService (provider / nuitee)", () => {
+  it("report keeps payout_status NULL and the incident still blocks", async () => {
+    const { store, service, addReservation, reservation } = createFixture();
+    const target = await addReservation({
+      source: "nuitee",
+      payout_status: undefined,
+    });
+
+    const result = await service.reportByHost(target.id, SITE, null, NOW);
+
+    expect(result.payout_status).toBeNull();
+    const saved = await reservation(target.id);
+    expect(saved.payout_status ?? null).toBeNull();
+    const incident = await store
+      .repository(ReservationIncidentEntity)
+      .findOne({ where: { id: result.incident_id } });
+    expect(incident).toMatchObject({ type: "no_show", blocks_payout: true });
+  });
+
+  it("confirm refunds nothing automatically and finalizes", async () => {
+    const { service, payoutService, addReservation, addSnapshot, reservation } =
+      createFixture();
+    const target = await addReservation({
+      source: "nuitee",
+      payout_status: undefined,
+    });
+    await addSnapshot(target.id);
+    const { incident_id } = await service.reportByHost(
+      target.id,
+      SITE,
+      null,
+      NOW,
+    );
+
+    const result = await service.resolveByAdmin(
+      incident_id,
+      "confirm",
+      null,
+      null,
+      NOW,
+    );
+
+    expect(payoutService.refundInTransaction).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      refund_cents: 0,
+      refund_id: null,
+      reservation_status: "finalized",
+      payout_status: null,
+    });
+    const saved = await reservation(target.id);
+    expect(saved.payment_status).toBe("paid");
+  });
+
+  it("admino preview shows no refund", async () => {
+    const { service, addReservation, addSnapshot } = createFixture();
+    const target = await addReservation({
+      source: "nuitee",
+      payout_status: undefined,
+    });
+    await addSnapshot(target.id);
+
+    const quote = await service.quoteForReservation(target);
+
+    expect(quote).toMatchObject({
+      refund_cents: 0,
+      penalty_cents: quote.paid_cents,
+      host_amount_cents: 0,
+    });
   });
 });
