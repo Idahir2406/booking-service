@@ -7,6 +7,7 @@ import {
   forwardRef,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
   Optional,
 } from "@nestjs/common";
@@ -296,6 +297,7 @@ export interface RefundPaymentIntentInput {
 
 @Injectable()
 export class StripeService {
+  private readonly logger = new Logger(StripeService.name);
   private readonly stripe: StripeClient;
 
   constructor(
@@ -623,6 +625,29 @@ export class StripeService {
     }
   }
 
+  /** Hides / republishes the host's approved booking listings (never throws). */
+  private async syncListingVisibility(
+    userId: number,
+    canCharge: boolean,
+  ): Promise<void> {
+    try {
+      const changed =
+        await this.userProfilesService.syncBookingListingVisibility(
+          userId,
+          canCharge,
+        );
+      if (changed > 0) {
+        this.logger.log(
+          `Booking listings of user ${userId} ${canCharge ? "published" : "hidden"} (${changed}): Stripe ${canCharge ? "ready" : "not ready"}`,
+        );
+      }
+    } catch (error: unknown) {
+      this.logger.warn(
+        `listing visibility sync failed for user ${userId}: ${String(error)}`,
+      );
+    }
+  }
+
   async getConnectStatus(
     userId: number,
     siteId?: number,
@@ -638,6 +663,7 @@ export class StripeService {
 
     const stripeAccountId = profile.stripe_account_id ?? null;
     if (!stripeAccountId) {
+      await this.syncListingVisibility(userId, false);
       return {
         user_id: userId,
         stripe_account_id: null,
@@ -651,6 +677,7 @@ export class StripeService {
     const onboardingComplete = account.details_submitted;
     const canUseReservations =
       account.charges_enabled && account.details_submitted;
+    await this.syncListingVisibility(userId, canUseReservations);
 
     return {
       user_id: userId,

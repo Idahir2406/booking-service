@@ -24,6 +24,7 @@ export class ExpressAccountsService {
 
     const account = event.data.object as StripeAccountPayload;
     const metadataUserId = Number(account.metadata?.user_id);
+    const canCharge = !!(account.charges_enabled && account.details_submitted);
 
     if (metadataUserId && !Number.isNaN(metadataUserId)) {
       await this.userProfilesService.saveStripeAccountId(
@@ -33,6 +34,7 @@ export class ExpressAccountsService {
       this.logger.log(
         `Synced stripe_account_id=${account.id} for user_id=${metadataUserId}`,
       );
+      await this.syncVisibility(metadataUserId, canCharge);
       return;
     }
 
@@ -52,9 +54,24 @@ export class ExpressAccountsService {
       );
     }
 
-    if (account.charges_enabled && account.details_submitted) {
+    if (canCharge) {
       this.logger.log(
         `Stripe Connect onboarding completed for user_id=${existingProfile.id} (account ${account.id})`,
+      );
+    }
+    await this.syncVisibility(existingProfile.id, canCharge);
+  }
+
+  /** Booking listings are public only while the host can charge (never throws). */
+  private async syncVisibility(userId: number, canCharge: boolean) {
+    try {
+      await this.userProfilesService.syncBookingListingVisibility(
+        userId,
+        canCharge,
+      );
+    } catch (error: unknown) {
+      this.logger.warn(
+        `listing visibility sync failed for user_id=${userId}: ${String(error)}`,
       );
     }
   }

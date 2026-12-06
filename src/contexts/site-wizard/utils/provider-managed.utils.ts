@@ -144,6 +144,7 @@ export interface ProviderUnitCurrent {
   description: string | null;
   price_per_night: number;
   max_guests: number;
+  max_children: number;
   bathrooms: number;
   board_options: unknown[];
   extras: unknown[];
@@ -167,6 +168,7 @@ export function providerUnitBody(
     description: current.description,
     price_per_night: current.price_per_night,
     max_guests: current.max_guests,
+    max_children: current.max_children,
     bathrooms: current.bathrooms,
     board_options: current.board_options,
     extras: current.extras,

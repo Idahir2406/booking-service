@@ -67,6 +67,8 @@ export interface WizardUnit {
   description: string | null;
   price_per_night: number;
   max_guests: number;
+  /** How many of max_guests may be children (0 = none). */
+  max_children: number;
   bathrooms: number;
   is_active: boolean;
   sort_order: number;

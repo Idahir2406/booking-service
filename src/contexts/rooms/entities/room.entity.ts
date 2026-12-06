@@ -75,6 +75,10 @@ export class RoomEntity {
   @Column({ type: "int" })
   max_guests!: number;
 
+  /** How many of max_guests may be children (0 = no children). */
+  @Column({ type: "smallint", default: 0 })
+  max_children!: number;
+
   @Column({ type: "int", default: 0 })
   max_pets!: number;
 

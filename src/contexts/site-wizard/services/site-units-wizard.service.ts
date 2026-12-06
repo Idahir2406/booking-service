@@ -288,6 +288,7 @@ export class SiteUnitsWizardService {
       description: input.description,
       price_per_night: input.price_per_night,
       max_guests: input.max_guests,
+      max_children: input.max_children,
       bathrooms: input.bathrooms,
     };
   }
@@ -436,6 +437,10 @@ export class SiteUnitsWizardService {
       description: room.description ?? null,
       price_per_night: Number(room.price_per_night),
       max_guests: Number(room.max_guests),
+      max_children: Math.min(
+        Number(room.max_children),
+        Number(room.max_guests),
+      ),
       bathrooms: Number(room.bathrooms),
       is_active: room.is_active,
       sort_order: room.sort_order,

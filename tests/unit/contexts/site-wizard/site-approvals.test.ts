@@ -157,7 +157,7 @@ interface FakeState {
   canPublish: boolean;
 }
 
-function setup(initial: Partial<FakeState> = {}) {
+function setup(initial: Partial<FakeState> = {}, stripeCanCharge?: boolean) {
   const state: FakeState = {
     review_status: "submitted",
     active: "N",
@@ -165,7 +165,7 @@ function setup(initial: Partial<FakeState> = {}) {
     canPublish: true,
     ...initial,
   };
-  const legacyQuery = vi.fn((sql: string) => {
+  const legacyQuery = vi.fn((sql: string, params?: unknown[]) => {
     if (sql.includes("FROM site_settings ss")) {
       return Promise.resolve(
         state.review_status === null
@@ -191,7 +191,7 @@ function setup(initial: Partial<FakeState> = {}) {
       return Promise.resolve([]);
     }
     if (sql.startsWith("UPDATE")) {
-      state.active = "S";
+      state.active = String(params?.[0] ?? "S");
       return Promise.resolve([]);
     }
     return Promise.resolve([]);
@@ -239,11 +239,31 @@ function setup(initial: Partial<FakeState> = {}) {
     notifier as never,
     audit as never,
     repository as never,
+    stripeCanCharge === undefined
+      ? undefined
+      : ({
+          getConnectStatus: vi.fn(() =>
+            Promise.resolve({ can_use_reservations: stripeCanCharge }),
+          ),
+        } as never),
   );
   return { service, state, notifier, audit, legacyQuery };
 }
 
 describe("SiteApprovalsService (booking listings)", () => {
+  it("approve keeps the listing hidden while the host's Stripe cannot charge", async () => {
+    const ctx = setup({}, false);
+    await ctx.service.approve(SITE_ID, { name: "irving" });
+    expect(ctx.state.review_status).toBe("approved");
+    expect(ctx.state.active).toBe("N");
+  });
+
+  it("approve publishes when the host's Stripe can charge", async () => {
+    const ctx = setup({}, true);
+    await ctx.service.approve(SITE_ID, { name: "irving" });
+    expect(ctx.state.active).toBe("S");
+  });
+
   it("approve publishes the listing, audits and emails the host", async () => {
     const ctx = setup();
     const detail = await ctx.service.approve(SITE_ID, { name: "irving" });

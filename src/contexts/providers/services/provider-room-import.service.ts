@@ -39,15 +39,12 @@ import {
   offersForRoom,
   pickRoomOffer,
 } from "../domain/provider-room-match";
+import { sampleStays } from "../domain/provider-sample-stays";
 import {
   PROVIDER_PROPERTY_STATUS,
   ProviderPropertyEntity,
 } from "../entities/provider-property.entity";
 import { AccommodationProviderRegistry } from "./accommodation-provider.registry";
-
-/** Reference rates search: check-in today + 30, 1 night, 2 adults. */
-export const REFERENCE_RATE_LEAD_DAYS = 30;
-const REFERENCE_ADULTS = 2;
 
 export interface RoomImportResult {
   site_id: number;
@@ -63,14 +60,6 @@ export interface RoomImportResult {
 
 interface TipsiteRow {
   tipsite: string | null;
-}
-
-function addDaysIso(date: Date, days: number): string {
-  const copy = new Date(
-    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()),
-  );
-  copy.setUTCDate(copy.getUTCDate() + days);
-  return copy.toISOString().slice(0, 10);
 }
 
 /** First id of a jsites1.tipsite CSV ("3,7" -> 3), null when none. */
@@ -167,6 +156,7 @@ export class ProviderRoomImportService {
             description: room.description ?? null,
             price_per_night: Number(room.price_per_night),
             max_guests: Number(room.max_guests),
+            max_children: Number(room.max_children),
             is_active: Boolean(room.is_active),
             sort_order: Number(room.sort_order ?? 0),
             host_edited_fields: room.host_edited_fields ?? null,
@@ -192,6 +182,7 @@ export class ProviderRoomImportService {
             description: create.description,
             price_per_night: create.pricePerNight,
             max_guests: create.maxGuests,
+            max_children: create.maxChildren,
             max_pets: create.maxPets,
             bathrooms: create.bathrooms,
             is_active: create.isActive,
@@ -256,7 +247,12 @@ export class ProviderRoomImportService {
     return summary;
   }
 
-  /** Sell price per night (decimal) by provider room id; {} on failure. */
+  /**
+   * Sell price per night (decimal) by provider room id. Probes the sample
+   * stays in order (sampleStays) until every room has a price: a room keeps
+   * the first stay that sells it. Stops at the first provider error and keeps
+   * what it already found; {} when nothing sells.
+   */
   private async referencePrices(
     property: ProviderPropertyEntity,
     hotel: ProviderHotel,
@@ -267,46 +263,58 @@ export class ProviderRoomImportService {
     if (hotel.rooms.length === 0) {
       return prices;
     }
-    const nights = 1;
-    let offers: ProviderRateOffer[];
-    try {
-      const hotels = await this.registry.get(property.provider).searchRates({
-        hotelIds: [property.provider_hotel_id],
-        checkin: addDaysIso(now, REFERENCE_RATE_LEAD_DAYS),
-        checkout: addDaysIso(now, REFERENCE_RATE_LEAD_DAYS + nights),
-        occupancies: [{ adults: REFERENCE_ADULTS, childrenAges: [] }],
-        currency: envs.CURRENCY.toUpperCase(),
-        roomMapping: true,
-      });
-      offers = hotels
-        .filter(row => row.hotelId === property.provider_hotel_id)
-        .flatMap(row => row.offers);
-    } catch (error) {
-      if (!(error instanceof ProviderError)) {
-        throw error;
-      }
-      this.logger.warn(
-        `Reference rates failed for site ${property.site_id}: ${error.message}`,
-      );
-      changes.push(
-        "No se pudo consultar la tarifa de referencia: las habitaciones nuevas quedan sin precio.",
-      );
-      return prices;
-    }
     const currency = envs.CURRENCY.toUpperCase();
-    const matched = matchOffersToRooms(
-      offers.filter(offer => (offer.currency ?? "").toUpperCase() === currency),
-      hotel.rooms.map(room => ({
-        providerRoomId: room.id,
-        names: [room.name],
-      })),
-    );
+    const roomRefs = hotel.rooms.map(room => ({
+      providerRoomId: room.id,
+      names: [room.name],
+    }));
     const markupRate = await this.settings.get("provider_markup_rate");
-    for (const room of hotel.rooms) {
-      const offer = pickRoomOffer(offersForRoom(matched, room.id), null);
-      if (offer?.netCents) {
-        const sell = computeSellPrice(offer.netCents, markupRate).sellCents;
-        prices.set(room.id, Math.round(sell / nights) / 100);
+    for (const stay of sampleStays(now.toISOString().slice(0, 10))) {
+      let offers: ProviderRateOffer[];
+      try {
+        const hotels = await this.registry.get(property.provider).searchRates({
+          hotelIds: [property.provider_hotel_id],
+          checkin: stay.checkin,
+          checkout: stay.checkout,
+          occupancies: [{ adults: stay.adults, childrenAges: [] }],
+          currency,
+          roomMapping: true,
+        });
+        offers = hotels
+          .filter(row => row.hotelId === property.provider_hotel_id)
+          .flatMap(row => row.offers);
+      } catch (error) {
+        if (!(error instanceof ProviderError)) {
+          throw error;
+        }
+        this.logger.warn(
+          `Reference rates failed for site ${property.site_id} (${stay.checkin}): ${error.message}`,
+        );
+        if (prices.size === 0) {
+          changes.push(
+            "No se pudo consultar la tarifa de referencia: las habitaciones nuevas quedan sin precio.",
+          );
+        }
+        return prices;
+      }
+      const matched = matchOffersToRooms(
+        offers.filter(
+          offer => (offer.currency ?? "").toUpperCase() === currency,
+        ),
+        roomRefs,
+      );
+      for (const room of hotel.rooms) {
+        if (prices.has(room.id)) {
+          continue;
+        }
+        const offer = pickRoomOffer(offersForRoom(matched, room.id), null);
+        if (offer?.netCents) {
+          const sell = computeSellPrice(offer.netCents, markupRate).sellCents;
+          prices.set(room.id, Math.round(sell / stay.nights) / 100);
+        }
+      }
+      if (prices.size === hotel.rooms.length) {
+        break;
       }
     }
     return prices;

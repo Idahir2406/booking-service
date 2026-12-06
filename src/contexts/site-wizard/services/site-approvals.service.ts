@@ -6,6 +6,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
@@ -23,6 +24,7 @@ import {
   SITE_AUDIT_ACTION,
   SITE_AUDIT_SOURCE,
 } from "@/contexts/site-history/utils/site-change.util";
+import { StripeService } from "@/contexts/stripe/services/stripe.service";
 
 import { SiteSettingsEntity } from "../entities/site-settings.entity";
 import {
@@ -45,6 +47,7 @@ import { SiteReviewNotifierService } from "./site-review-notifier.service";
 import { SiteReviewWizardService } from "./site-review-wizard.service";
 
 const ACTIVE = "S";
+const INACTIVE = "N";
 const PROVIDER_MODE = "provider";
 
 export interface ReviewActorRef {
@@ -153,6 +156,7 @@ export class SiteApprovalsService {
     private readonly audit: SiteAuditService,
     @InjectRepository(SiteSettingsEntity)
     private readonly settingsRepository: Repository<SiteSettingsEntity>,
+    @Optional() private readonly stripeService?: StripeService,
   ) {}
 
   async queue(query: Record<string, unknown>): Promise<SiteReviewQueue> {
@@ -221,6 +225,10 @@ export class SiteApprovalsService {
       );
     }
     const reviewer = actor?.name ?? "admino";
+    // Booking listings are public only while the host can charge: approved
+    // without Stripe ready stays hidden (active 'N') and is published by the
+    // Stripe status sync once the host completes Stripe.
+    const publish = await this.hostCanCharge(siteId);
     const changed = await this.settingsRepository.manager.transaction(
       async manager => {
         const result: unknown = await manager.query(
@@ -240,7 +248,7 @@ export class SiteApprovalsService {
         await this.legacyDb.query(
           `UPDATE ${legacyTableSql(LEGACY_TABLE.SITES1)}
            SET active = ? WHERE id = ? AND customer = ?`,
-          [ACTIVE, siteId, LEGACY_CUSTOMER],
+          [publish ? ACTIVE : INACTIVE, siteId, LEGACY_CUSTOMER],
           manager,
         );
         return true;
@@ -263,7 +271,7 @@ export class SiteApprovalsService {
         review_status: SITE_REVIEW_STATUS.SUBMITTED,
         active: isActive(site.active),
       },
-      after: { review_status: SITE_REVIEW_STATUS.APPROVED, active: true },
+      after: { review_status: SITE_REVIEW_STATUS.APPROVED, active: publish },
       metadata: { admin: reviewer },
       always: true,
     });
@@ -350,6 +358,33 @@ export class SiteApprovalsService {
   // ---------------------------------------------------------------- helpers
 
   /** Booking listing with a review, or 404 / 409 (provider hotels use their own endpoints). */
+  /**
+   * true when the host's Stripe can charge. No Stripe service (tests) or a
+   * Stripe error = true: /reservar and the quote still block payments.
+   */
+  private async hostCanCharge(siteId: number): Promise<boolean> {
+    if (!this.stripeService) {
+      return true;
+    }
+    try {
+      const owner = await this.legacyDb.queryOne<{
+        user_id: number | string | null;
+      }>(
+        `SELECT user_id FROM ${legacyTableSql(LEGACY_TABLE.SITES1)}
+         WHERE id = ? AND customer = ?`,
+        [siteId, LEGACY_CUSTOMER],
+      );
+      const userId = Number(owner?.user_id ?? 0);
+      if (!userId) {
+        return false;
+      }
+      const status = await this.stripeService.getConnectStatus(userId);
+      return status.can_use_reservations;
+    } catch {
+      return true;
+    }
+  }
+
   private async bookingSiteOrThrow(siteId: number): Promise<BookingRow> {
     const rows = await this.bookingRows(siteId);
     if (rows.length === 0) {

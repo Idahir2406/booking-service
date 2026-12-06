@@ -4,14 +4,9 @@ import type { ProviderRateOffer } from "./provider.types";
  * Read-only preview of the provider's cancellation terms for the host wizard
  * (step 6, provider sites). Nuitee has no hotel-level policy: every rate
  * carries its own, so the preview shows, per room, the cheapest refundable and
- * the cheapest non-refundable rate of one sample stay. Hosts cannot change it:
+ * the cheapest non-refundable rate of one sample stay (see sampleStays). Hosts cannot change it:
  * V4P pays the provider under the rate's policy.
  */
-
-/** Sample stay: check-in this many days ahead. */
-export const CANCELLATION_PREVIEW_LEAD_DAYS = 30;
-export const CANCELLATION_PREVIEW_NIGHTS = 2;
-export const CANCELLATION_PREVIEW_ADULTS = 2;
 
 export interface CancellationPreviewRoomInput {
   id: number;

@@ -46,6 +46,10 @@ export class RoomsService {
         RoomEntity,
         manager.create(RoomEntity, {
           ...roomFields,
+          max_children: Math.min(
+            roomFields.max_children ?? roomFields.max_guests,
+            roomFields.max_guests,
+          ),
           max_pets: roomFields.max_pets ?? 0,
           bathrooms: roomFields.bathrooms ?? 0,
           is_active: roomFields.is_active ?? true,
@@ -134,6 +138,10 @@ export class RoomsService {
       });
       if (!merged) {
         throw new NotFoundException(`room with id ${id} not found`);
+      }
+      // Children are counted in max_guests: never above it.
+      if (Number(merged.max_children) > Number(merged.max_guests)) {
+        merged.max_children = Number(merged.max_guests);
       }
       await manager.save(RoomEntity, merged);
 

@@ -20,6 +20,7 @@ export const UNIT_LIMITS = {
   PRICE_MAX: 100_000,
   GUESTS_MIN: 1,
   GUESTS_MAX: 50,
+  CHILDREN_MIN: 0,
   BATHROOMS_MIN: 0,
   BATHROOMS_MAX: 20,
   COPIES_MIN: 1,
@@ -51,6 +52,8 @@ export interface UnitInput {
   description: string | null;
   price_per_night: number;
   max_guests: number;
+  /** How many of max_guests may be children (0 = none). Absent = max_guests. */
+  max_children: number;
   bathrooms: number;
   board_options: UnitBoardOptionInput[];
   extras: UnitExtraInput[];
@@ -287,24 +290,48 @@ export function parseExtras(raw: unknown, errors: string[]): UnitExtraInput[] {
 
 function parseUnitFields(body: RawRecord, errors: string[]): UnitInput {
   const reader = new FieldReader(body, errors);
+  // Read in field order so errors keep the form order.
+  const site_unit_id = reader.int("site_unit_id", 1, 2_147_483_647);
+  const name = reader.requiredText("name", UNIT_LIMITS.NAME_MAX);
+  const description = reader.optionalText(
+    "description",
+    UNIT_LIMITS.DESCRIPTION_MAX,
+  );
+  const price_per_night = reader.money(
+    "price_per_night",
+    UNIT_LIMITS.PRICE_MIN_EXCLUSIVE,
+    UNIT_LIMITS.PRICE_MAX,
+    true,
+  );
+  const max_guests = reader.int(
+    "max_guests",
+    UNIT_LIMITS.GUESTS_MIN,
+    UNIT_LIMITS.GUESTS_MAX,
+  );
+  // Older clients do not send it: every guest may be a child (as before).
+  const max_children = reader.int(
+    "max_children",
+    UNIT_LIMITS.CHILDREN_MIN,
+    UNIT_LIMITS.GUESTS_MAX,
+    Number.isInteger(max_guests) ? max_guests : UNIT_LIMITS.GUESTS_MIN,
+  );
+  if (
+    Number.isInteger(max_guests) &&
+    Number.isInteger(max_children) &&
+    max_children > max_guests
+  ) {
+    reader.fail(
+      "max_children",
+      "no puede ser mayor que el máximo de huéspedes",
+    );
+  }
   return {
-    site_unit_id: reader.int("site_unit_id", 1, 2_147_483_647),
-    name: reader.requiredText("name", UNIT_LIMITS.NAME_MAX),
-    description: reader.optionalText(
-      "description",
-      UNIT_LIMITS.DESCRIPTION_MAX,
-    ),
-    price_per_night: reader.money(
-      "price_per_night",
-      UNIT_LIMITS.PRICE_MIN_EXCLUSIVE,
-      UNIT_LIMITS.PRICE_MAX,
-      true,
-    ),
-    max_guests: reader.int(
-      "max_guests",
-      UNIT_LIMITS.GUESTS_MIN,
-      UNIT_LIMITS.GUESTS_MAX,
-    ),
+    site_unit_id,
+    name,
+    description,
+    price_per_night,
+    max_guests,
+    max_children,
     bathrooms: reader.int(
       "bathrooms",
       UNIT_LIMITS.BATHROOMS_MIN,

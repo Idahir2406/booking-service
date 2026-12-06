@@ -127,6 +127,7 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
   description: "Descripción",
   price_per_night: "Precio por noche",
   max_guests: "Huéspedes máx.",
+  max_children: "Niños máx.",
   bathrooms: "Baños",
   is_active: "Activa",
   board_options: "Régimen",

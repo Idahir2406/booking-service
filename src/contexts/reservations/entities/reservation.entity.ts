@@ -115,6 +115,18 @@ export class ReservationEntity {
   @Column({ type: "int" })
   guests!: number;
 
+  /** Adults in the party (guests = adults + children). NULL on old rows. */
+  @Column({ type: "smallint", nullable: true })
+  adults?: number | null;
+
+  /** Children in the party (counted in guests). */
+  @Column({ type: "smallint", default: 0 })
+  children?: number;
+
+  /** Age (0-17) of each child, same length as children. */
+  @Column({ type: "json", nullable: true })
+  children_ages?: number[] | null;
+
   @Column({ type: "int" })
   pets!: number;
 

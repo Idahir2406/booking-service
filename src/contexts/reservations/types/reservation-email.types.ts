@@ -111,6 +111,8 @@ export interface ReservationEmailPayload {
   checkin?: string;
   checkout?: string;
   guests?: number;
+  /** Ages of the children counted in guests (null/absent = all adults). */
+  children_ages?: number[] | null;
   pets?: number;
   total?: number;
   site_id?: number;

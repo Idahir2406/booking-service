@@ -114,6 +114,7 @@ import {
   INCIDENT_TYPE,
   OPEN_INCIDENT_STATUSES,
 } from "../utils/reservation-incident.util";
+import { reservationParty } from "../utils/reservation-party.util";
 import {
   calcNightsUtc,
   computeReservationPolicyCapabilities,
@@ -765,6 +766,21 @@ export class ReservationService {
       );
     }
 
+    // Niños (children_ages = niños incluidos en guests): al menos 1 adulto y
+    // no más niños de los que acepta la habitación (rooms.max_children).
+    const childCount = dto.children_ages?.length ?? 0;
+    if (childCount > 0 && childCount >= dto.guests) {
+      errors.push("Debe viajar al menos un adulto.");
+    }
+    const maxChildren = Math.min(room.max_children, room.max_guests);
+    if (childCount > maxChildren) {
+      errors.push(
+        maxChildren === 0
+          ? "Esta habitación no admite niños."
+          : `Esta habitación admite como máximo ${maxChildren} ${maxChildren === 1 ? "niño" : "niños"}.`,
+      );
+    }
+
     // F2: the dog count (and size/PPP) is validated by the compatibility
     // engine below (site_settings.max_pets, rooms.max_pets fallback).
 
@@ -1262,6 +1278,12 @@ export class ReservationService {
         result.rooms.push(view);
         continue;
       }
+      const kids = dto.children_ages?.length ?? 0;
+      if (kids > Math.min(room.max_children, room.max_guests)) {
+        view.reason = "max_children";
+        result.rooms.push(view);
+        continue;
+      }
       try {
         const quote = await this.quoteReservation(
           {
@@ -1469,6 +1491,7 @@ export class ReservationService {
           checkin: dto.checkin,
           checkout: dto.checkout,
           guests: dto.guests,
+          ...reservationParty(dto.guests, provider.childrenAges),
           pets: internal.pets,
           subtotal: totalDecimal,
           commission: 0,
@@ -2052,6 +2075,7 @@ export class ReservationService {
         checkin: dto.checkin,
         checkout: dto.checkout,
         guests: dto.guests,
+        ...reservationParty(dto.guests, dto.children_ages),
         pets: internal.pets,
         // Legacy decimals mirror the lines: subtotal == total, surcharge 0.
         subtotal: totalDecimal,

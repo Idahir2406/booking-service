@@ -63,6 +63,15 @@ export function roomMaxGuests(room: ProviderRoom): number {
   return sum > 0 ? Math.trunc(sum) : DEFAULT_ROOM_MAX_GUESTS;
 }
 
+/** Children the provider room takes (capped at its max guests). */
+export function roomMaxChildren(room: ProviderRoom, maxGuests: number): number {
+  const children =
+    room.maxChildren !== null && room.maxChildren >= 0
+      ? Math.trunc(room.maxChildren)
+      : maxGuests;
+  return Math.min(children, maxGuests);
+}
+
 export function plainRoomDescription(
   value: string | null | undefined,
 ): string | null {
@@ -160,6 +169,8 @@ export interface ExistingRoom {
   description: string | null;
   price_per_night: number;
   max_guests: number;
+  /** rooms.max_children (absent = not compared). */
+  max_children?: number;
   is_active: boolean;
   sort_order: number;
   host_edited_fields: readonly string[] | null;
@@ -172,6 +183,7 @@ export interface RoomCreatePlan {
   name: string;
   description: string | null;
   maxGuests: number;
+  maxChildren: number;
   maxPets: number;
   bathrooms: number;
   isActive: boolean;
@@ -186,6 +198,7 @@ export interface RoomUpdatePatch {
   name?: string;
   description?: string | null;
   max_guests?: number;
+  max_children?: number;
   price_per_night?: number;
   is_active?: boolean;
 }
@@ -276,6 +289,7 @@ export function planRoomImport(input: RoomImportPlanInput): RoomImportPlan {
     const description =
       rewritten ?? plainRoomDescription(providerRoom.description);
     const maxGuests = roomMaxGuests(providerRoom);
+    const maxChildren = roomMaxChildren(providerRoom, maxGuests);
     const price = input.prices.get(providerRoom.id) ?? 0;
     const current = byProviderId.get(providerRoom.id);
 
@@ -288,6 +302,7 @@ export function planRoomImport(input: RoomImportPlanInput): RoomImportPlan {
         name: name.slice(0, 255),
         description,
         maxGuests,
+        maxChildren,
         maxPets: input.maxPets,
         bathrooms: DEFAULT_ROOM_BATHROOMS,
         isActive,
@@ -328,6 +343,12 @@ export function planRoomImport(input: RoomImportPlanInput): RoomImportPlan {
     }
     if (current.max_guests !== maxGuests) {
       patch.max_guests = maxGuests;
+    }
+    if (
+      current.max_children !== undefined &&
+      current.max_children !== maxChildren
+    ) {
+      patch.max_children = maxChildren;
     }
     // Price is never overwritten; a room still pending its first price
     // (0, never edited) takes the reference one.

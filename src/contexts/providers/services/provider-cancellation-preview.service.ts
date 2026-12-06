@@ -5,16 +5,11 @@ import { Injectable, Logger } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
 
-import { addDays } from "../../ical/domain/ical-dates";
 import { RoomEntity } from "../../rooms/entities/room.entity";
 import { envs } from "../../shared/configs/envs";
 import { ProviderError } from "../domain/provider.errors";
-import {
-  CANCELLATION_PREVIEW_ADULTS,
-  CANCELLATION_PREVIEW_LEAD_DAYS,
-  CANCELLATION_PREVIEW_NIGHTS,
-  pickCancellationPreview,
-} from "../domain/provider-cancellation-preview";
+import { pickCancellationPreview } from "../domain/provider-cancellation-preview";
+import { sampleStays } from "../domain/provider-sample-stays";
 import { AccommodationProviderRegistry } from "./accommodation-provider.registry";
 import {
   ProviderRoomRatesService,
@@ -23,6 +18,11 @@ import {
 
 /** The preview is an example: reused for this long per hotel. */
 const PREVIEW_CACHE_TTL_MS = 60 * 60 * 1000;
+/**
+ * A preview without rooms is kept only briefly: the hotel may load rates at
+ * any time, and probing every sample stay again on each visit is costly.
+ */
+const EMPTY_PREVIEW_CACHE_TTL_MS = 5 * 60 * 1000;
 const PREVIEW_CACHE_MAX_ENTRIES = 500;
 
 export interface CancellationPreviewRate {
@@ -35,6 +35,8 @@ export interface CancellationPreviewRate {
 export interface CancellationPreviewRoom {
   room_id: number;
   room_name: string;
+  /** Inactive rooms (e.g. imported without price) are shown too, flagged. */
+  is_active: boolean;
   refundable: CancellationPreviewRate | null;
   non_refundable: CancellationPreviewRate | null;
 }
@@ -49,13 +51,16 @@ export interface ProviderCancellationPreview {
 
 interface PreviewCacheEntry {
   at: number;
+  ttl: number;
   value: ProviderCancellationPreview;
 }
 
 /**
  * Host wizard (step 6, provider sites): the provider's cancellation terms as a
- * read-only example (one rates search of a sample stay). Never throws on a
- * provider failure: provider_error = true and no rooms.
+ * read-only example. Probes the sample stays in order (sampleStays) and keeps
+ * the first one that sells at least one of our rooms. Every room linked to
+ * the provider counts, active or not (the policy belongs to the hotel's rates).
+ * Never throws on a provider failure: provider_error = true and no rooms.
  */
 @Injectable()
 export class ProviderCancellationPreviewService {
@@ -83,61 +88,76 @@ export class ProviderCancellationPreviewService {
         rooms: [],
       };
     }
-    const checkin = addDays(
-      now.toISOString().slice(0, 10),
-      CANCELLATION_PREVIEW_LEAD_DAYS,
-    );
-    const sample = {
-      checkin,
-      checkout: addDays(checkin, CANCELLATION_PREVIEW_NIGHTS),
-      adults: CANCELLATION_PREVIEW_ADULTS,
-    };
     const key = [property.provider, property.provider_hotel_id, siteId].join(
       "|",
     );
     const cached = this.cache.get(key);
-    if (cached && now.getTime() - cached.at < PREVIEW_CACHE_TTL_MS) {
+    if (cached && now.getTime() - cached.at < cached.ttl) {
       return cached.value;
     }
+    const stays = sampleStays(now.toISOString().slice(0, 10));
+    const sampleOf = (stay: (typeof stays)[number]) => ({
+      checkin: stay.checkin,
+      checkout: stay.checkout,
+      adults: stay.adults,
+    });
+    const failed = (): ProviderCancellationPreview => ({
+      provider_site: true,
+      sample: sampleOf(stays[0]),
+      provider_error: true,
+      checked_at: null,
+      rooms: [],
+    });
     if (!this.registry.has(property.provider)) {
-      return {
-        provider_site: true,
-        sample,
-        provider_error: true,
-        checked_at: null,
-        rooms: [],
-      };
-    }
-
-    let offers: ProviderRateOffer[];
-    try {
-      offers = await this.rates.searchSiteOffers(property, {
-        checkin: sample.checkin,
-        checkout: sample.checkout,
-        adults: sample.adults,
-        childrenAges: [],
-      });
-    } catch (error) {
-      if (!(error instanceof ProviderError)) {
-        throw error;
-      }
-      this.logger.warn(
-        `Cancellation preview failed for site ${siteId} (${error.code}): ${error.message}`,
-      );
-      return {
-        provider_site: true,
-        sample,
-        provider_error: true,
-        checked_at: null,
-        rooms: [],
-      };
+      return failed();
     }
 
     const rooms = await this.roomRepository.find({
-      where: { site_id: siteId, is_active: true },
+      where: { site_id: siteId },
       order: { sort_order: "ASC", id: "ASC" },
-      select: { id: true, name: true, provider_room_id: true },
+      select: {
+        id: true,
+        name: true,
+        provider_room_id: true,
+        is_active: true,
+      },
     });
+    const activeById = new Map(
+      rooms.map(room => [room.id, Boolean(room.is_active)]),
+    );
+    const roomInputs = rooms.map(room => ({
+      id: room.id,
+      name: room.name,
+      provider_room_id: room.provider_room_id ?? null,
+    }));
+
+    let picked: ReturnType<typeof pickCancellationPreview> = [];
+    let sampleStay = stays[0];
+    for (const stay of stays) {
+      let offers: ProviderRateOffer[];
+      try {
+        offers = await this.rates.searchSiteOffers(property, {
+          checkin: stay.checkin,
+          checkout: stay.checkout,
+          adults: stay.adults,
+          childrenAges: [],
+        });
+      } catch (error) {
+        if (!(error instanceof ProviderError)) {
+          throw error;
+        }
+        this.logger.warn(
+          `Cancellation preview failed for site ${siteId} (${stay.checkin}, ${error.code}): ${error.message}`,
+        );
+        return failed();
+      }
+      picked = pickCancellationPreview(roomInputs, offers, envs.CURRENCY);
+      if (picked.length > 0) {
+        sampleStay = stay;
+        break;
+      }
+    }
+
     const markupRate = await this.rates.markupRate();
     const toRate = (
       offer: ProviderRateOffer | null,
@@ -154,25 +174,25 @@ export class ProviderCancellationPreviewService {
           };
     const value: ProviderCancellationPreview = {
       provider_site: true,
-      sample,
+      sample: sampleOf(sampleStay),
       provider_error: false,
       checked_at: now.toISOString(),
-      rooms: pickCancellationPreview(
-        rooms.map(room => ({
-          id: room.id,
-          name: room.name,
-          provider_room_id: room.provider_room_id ?? null,
-        })),
-        offers,
-        envs.CURRENCY,
-      ).map(pick => ({
+      rooms: picked.map(pick => ({
         room_id: pick.room_id,
         room_name: pick.room_name,
+        is_active: activeById.get(pick.room_id) ?? false,
         refundable: toRate(pick.refundable),
         non_refundable: toRate(pick.non_refundable),
       })),
     };
-    this.remember(key, { at: now.getTime(), value });
+    this.remember(key, {
+      at: now.getTime(),
+      ttl:
+        value.rooms.length > 0
+          ? PREVIEW_CACHE_TTL_MS
+          : EMPTY_PREVIEW_CACHE_TTL_MS,
+      value,
+    });
     return value;
   }
 

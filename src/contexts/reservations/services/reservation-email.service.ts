@@ -135,6 +135,7 @@ export class ReservationEmailService {
       checkin: reservation.checkin,
       checkout: reservation.checkout,
       guests: reservation.guests,
+      children_ages: reservation.children_ages ?? null,
       pets: reservation.pets,
       total: Number(reservation.total),
       site_id: reservation.site_id,

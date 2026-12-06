@@ -30,6 +30,7 @@ import {
   INCIDENT_AUTHOR,
   incidentRef,
 } from "../utils/reservation-incident.util";
+import { formatParty } from "../utils/reservation-party.util";
 
 /** Spanish labels for the incident emails (same texts as cv_inc_type_*). */
 const INCIDENT_TYPE_LABEL: Record<string, string> = {
@@ -1229,7 +1230,7 @@ export class ReservationEmailTemplateService {
     rows.push(
       ["Entrada", checkinFmt],
       ["Salida", checkoutFmt],
-      ["Huéspedes", String(guests)],
+      ["Huéspedes", formatParty(guests, payload.children_ages)],
       ["Mascotas", String(pets)],
       ["Total", totalFmt],
     );

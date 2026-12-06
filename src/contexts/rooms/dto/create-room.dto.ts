@@ -43,6 +43,13 @@ export class CreateRoomDto {
   @Min(1)
   max_guests!: number;
 
+  /** How many of max_guests may be children (0 = none). Absent = max_guests. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  max_children?: number;
+
   @IsOptional()
   @Type(() => Number)
   @IsInt()
