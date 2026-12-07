@@ -38,7 +38,6 @@ import {
   evaluateDogCompatibility,
   isPolicyComplete,
   resolveDogCountLimit,
-  type SiteDogLimitSettings,
 } from "../../pet-policies/domain/dog-compatibility";
 
 /**
@@ -121,7 +120,6 @@ export interface QuotePricingInput {
   extraSelections: readonly ExtraSelectionInput[];
   sizes: readonly DogSizeRange[];
   policy: UnitDogPolicyInput | null;
-  siteSettings: SiteDogLimitSettings | null;
   dogServices: readonly PricedServiceOption[];
   additionalServices: readonly PricedServiceOption[];
   roomExtras: readonly PricedExtraOption[];
@@ -411,7 +409,7 @@ export function assembleQuotePricing(
     legacyPetsCount: input.legacyPets,
     sizes: input.sizes,
     policy: input.policy,
-    limit: resolveDogCountLimit(input.siteSettings, input.roomMaxPets),
+    limit: resolveDogCountLimit(input.roomMaxPets),
   });
   const dogCount = compatibility.dog_count;
   const stay = { nights: input.nights, guests: input.guests, dogs: dogCount };

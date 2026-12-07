@@ -269,7 +269,7 @@ describe("F2 checkout: complete price, frozen commission and snapshot", () => {
     fixture.quoteWith({
       dogs: [{ weight_kg: 30, is_ppp: true }, LUNA, LUNA],
       policy: freeDogsPolicy(),
-      siteSettings: { max_pets: 2, max_pets_unlimited: false },
+      roomMaxPets: 2,
     });
 
     const error = await fixture.checkout().catch((error_: unknown) => error_);

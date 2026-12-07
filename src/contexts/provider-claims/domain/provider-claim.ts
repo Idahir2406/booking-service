@@ -624,7 +624,6 @@ export function petPolicyFromDraft(
  */
 export function approvedRoomPetsSnapshot(input: {
   previous: PetsSnapshot | null;
-  labels: Pick<PetsLabels, "max_pets" | "max_pets_unlimited">;
   reviewedBy: string;
   now: Date;
 }): PetsSnapshot {
@@ -639,20 +638,14 @@ export function approvedRoomPetsSnapshot(input: {
     text: null,
   };
   const providerPolicy = input.previous?.provider_pet_policy ?? empty;
-  const count = input.labels.max_pets_unlimited
-    ? "Se admiten perros, sin límite de número."
-    : input.labels.max_pets === null
-      ? "Se admiten perros."
-      : input.labels.max_pets === 1
-        ? "Se admite 1 perro por reserva."
-        : `Se admiten hasta ${input.labels.max_pets} perros por reserva.`;
   return {
     version: 1,
     petsAllowed: true,
     petPolicy: {
       ...empty,
       allowed: true,
-      text: `${count} Las condiciones para perros se indican en cada habitación.`,
+      // Max dogs is per room since 2026-12-06, like the rest of the conditions.
+      text: "Se admiten perros. El número máximo y las condiciones para perros se indican en cada habitación.",
     },
     provider_pets_allowed: input.previous?.provider_pets_allowed ?? null,
     provider_pet_policy: providerPolicy,

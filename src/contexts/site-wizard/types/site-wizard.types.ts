@@ -121,6 +121,10 @@ export interface WizardDogPolicyZone {
  * common_zones_answered / dining_zones_answered = true with an empty list.
  */
 export interface WizardDogPolicy {
+  /** Max dogs per booking in this unit (1..5); null with unlimited true / not answered. */
+  max_pets: number | null;
+  /** true = "Sin límite"; null = not answered. */
+  max_pets_unlimited: boolean | null;
   max_size_id: number | null;
   ppp_allowed: boolean | null;
   supplement_mode: SupplementModeValue | null;
@@ -151,9 +155,6 @@ export interface WizardDogPolicyUnit {
 }
 
 export interface WizardDogPolicyPayload {
-  max_pets: number | null;
-  max_pets_unlimited: boolean;
-  max_pets_answered: boolean;
   units: WizardDogPolicyUnit[];
 }
 

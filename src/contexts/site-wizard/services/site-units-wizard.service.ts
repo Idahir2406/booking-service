@@ -28,13 +28,12 @@ import {
   legacyTableSql,
 } from "@/shared/legacy-db/legacy-tables";
 
+import { mergeHostEditedFields } from "@/contexts/providers/domain/provider-room-import";
 import { RoomEntity } from "@/contexts/rooms/entities/room.entity";
 import { RoomsService } from "@/contexts/rooms/services/rooms.service";
-import { mergeHostEditedFields } from "@/contexts/providers/domain/provider-room-import";
 import { SiteUnitEntity } from "@/contexts/site-unit/entities/site-unit.entity";
 
 import { SiteSettingsEntity } from "../entities/site-settings.entity";
-import { roomMaxPetsFor } from "../utils/dog-policy.utils";
 import {
   PROVIDER_UNIT_EDITABLE_FIELDS,
   providerUnitBody,
@@ -119,8 +118,7 @@ export class SiteUnitsWizardService {
     await this.assertSiteExists(siteId);
     const input = unwrap(parseCreateUnitInput(body));
     await this.assertSiteUnitAllowed(siteId, input.site_unit_id);
-    // Step 3 max dogs is site-level: new units inherit it once answered
-    const roomMaxPets = await this.siteRoomMaxPets(siteId);
+    // Max dogs is per unit (step 3 dog policy): a new unit starts at 0 until answered.
 
     await this.legacyDb.transaction(async manager => {
       await this.lockSite(manager, siteId);
@@ -137,7 +135,6 @@ export class SiteUnitsWizardService {
             site_id: siteId,
             ...this.toRoomFields(input),
             name,
-            ...(roomMaxPets === null ? {} : { max_pets: roomMaxPets }),
             is_active: true,
             sort_order: firstSortOrder + index * SORT_ORDER_STEP,
             board_options: toBoardOptionDtos(input.board_options),
@@ -199,7 +196,11 @@ export class SiteUnitsWizardService {
     room: RoomEntity,
     body: unknown,
   ): Promise<WizardUnitsPayload> {
-    const current = this.toWizardUnit(room, undefined);
+    const siteUnit =
+      room.site_unit_id === null
+        ? undefined
+        : await this.siteUnitsRepository.findOneBy({ id: room.site_unit_id });
+    const current = this.toWizardUnit(room, siteUnit ?? undefined);
     const { merged, fields } = providerUnitBody(body, current);
     const input = unwrap(parseUnitInput(merged));
     const sent = new Set<string>(fields);
@@ -291,14 +292,6 @@ export class SiteUnitsWizardService {
       max_children: input.max_children,
       bathrooms: input.bathrooms,
     };
-  }
-
-  private async siteRoomMaxPets(siteId: number): Promise<number | null> {
-    const settings = await this.siteSettingsRepository.findOne({
-      where: { site_id: siteId },
-      select: { site_id: true, max_pets: true, max_pets_unlimited: true },
-    });
-    return roomMaxPetsFor(settings);
   }
 
   private siteUnitsCount(siteId: number): Promise<number> {

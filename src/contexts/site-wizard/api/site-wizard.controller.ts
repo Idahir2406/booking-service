@@ -68,7 +68,6 @@ import {
 import {
   auditableBookingSettings,
   auditableContent,
-  auditableMaxPets,
   auditableServices,
   auditableUnit,
   auditableUnitDogPolicy,
@@ -280,22 +279,6 @@ export class SiteWizardController {
     @Param("siteId", ParseIntPipe) siteId: number,
   ): Promise<WizardDogPolicyPayload> {
     return this.siteDogPolicyWizardService.get(siteId);
-  }
-
-  @Put(":siteId/dog-policy/max-pets")
-  updateMaxPets(
-    @Param("siteId", ParseIntPipe) siteId: number,
-    @Body() body: unknown,
-    @Headers() headers: RequestHeaders,
-  ): Promise<WizardDogPolicyPayload> {
-    return this.track(
-      siteId,
-      headers,
-      SITE_AUDIT_ACTION.DOG_MAX_PETS_UPDATED,
-      async () =>
-        auditableMaxPets(await this.siteDogPolicyWizardService.get(siteId)),
-      () => this.siteDogPolicyWizardService.updateMaxPets(siteId, body),
-    );
   }
 
   @Post(":siteId/dog-policy/confirm")

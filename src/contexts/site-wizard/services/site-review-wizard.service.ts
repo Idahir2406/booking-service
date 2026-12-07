@@ -37,7 +37,6 @@ import {
   computeDogFriendlyScore,
   roundOne,
 } from "../utils/dog-friendly-score.utils";
-import { isMaxPetsAnswered } from "../utils/dog-policy.utils";
 import { SITE_REVIEW_STATUS } from "../utils/site-approval.utils";
 import {
   buildCompleteness,
@@ -146,10 +145,6 @@ export class SiteReviewWizardService {
         [REVIEW_ITEM.PROPERTY]: isPropertyComplete(state.property),
         [REVIEW_ITEM.UNITS]: state.units_count > 0,
         [REVIEW_ITEM.DOG_POLICY]:
-          isMaxPetsAnswered({
-            max_pets: dogPolicy.max_pets,
-            max_pets_unlimited: dogPolicy.max_pets_unlimited,
-          }) &&
           activePolicies.length > 0 &&
           activePolicies.every(unit => unit.missing.length === 0),
         [REVIEW_ITEM.SUPPLIES_REVIEWED]:

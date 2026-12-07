@@ -30,6 +30,9 @@ export const DOG_COMPATIBILITY_MODE = {
 export type DogCompatibilityMode =
   (typeof DOG_COMPATIBILITY_MODE)[keyof typeof DOG_COMPATIBILITY_MODE];
 
+/** rooms.max_pets value meaning "Sin límite" (DOG_POLICY_LIMITS.UNLIMITED_ROOM_MAX_PETS). */
+export const UNLIMITED_ROOM_MAX_PETS = 99;
+
 export const DOG_LIMIT_SOURCE = {
   SITE_SETTINGS: "site_settings",
   ROOM: "room",
@@ -194,25 +197,16 @@ export function deriveDogSize(
 }
 
 /**
- * Max dogs per booking: site_settings (wizard step 3) when answered,
- * otherwise rooms.max_pets (legacy sites without settings). The wizard
- * already syncs rooms.max_pets (unlimited -> 99), so both agree for new sites.
+ * Max dogs per booking of a unit: rooms.max_pets, synced from the unit's dog
+ * policy (wizard step 3; 99 = "Sin límite"). Site-level site_settings.max_pets
+ * is legacy since 2026-12-06 and no longer read.
  */
 export function resolveDogCountLimit(
-  settings: SiteDogLimitSettings | null,
   roomMaxPets: number | null | undefined,
 ): DogCountLimit {
-  if (settings?.max_pets_unlimited) {
-    return { max: null, source: DOG_LIMIT_SOURCE.SITE_SETTINGS };
-  }
-  if (settings && settings.max_pets !== null) {
-    return {
-      max: Number(settings.max_pets),
-      source: DOG_LIMIT_SOURCE.SITE_SETTINGS,
-    };
-  }
+  const max = Math.max(0, Number(roomMaxPets ?? 0));
   return {
-    max: Math.max(0, Number(roomMaxPets ?? 0)),
+    max: max >= UNLIMITED_ROOM_MAX_PETS ? null : max,
     source: DOG_LIMIT_SOURCE.ROOM,
   };
 }

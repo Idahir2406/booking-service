@@ -16,7 +16,7 @@ const UP_TO_MEDIUM: UnitDogPolicyRules = { max_size_id: 2, ppp_allowed: false };
 const evaluate = (
   dogs: DeclaredDogInput[] | null,
   policy: UnitDogPolicyRules | null = UP_TO_MEDIUM,
-  limit = resolveDogCountLimit({ max_pets: 2, max_pets_unlimited: false }, 99),
+  limit = resolveDogCountLimit(2),
   legacyPetsCount = 0,
 ) =>
   evaluateDogCompatibility({
@@ -115,11 +115,11 @@ describe("compatibility with the unit policy (B3)", () => {
     }
   });
 
-  it("unlimited site setting never fails the count", () => {
+  it("unlimited unit (rooms.max_pets 99) never fails the count", () => {
     const result = evaluate(
       Array.from({ length: 7 }, () => dog(5)),
       UP_TO_MEDIUM,
-      resolveDogCountLimit({ max_pets: null, max_pets_unlimited: true }, 2),
+      resolveDogCountLimit(99),
     );
     expect(result.limit.max).toBeNull();
     expect(result.compatible).toBe(true);
@@ -134,16 +134,11 @@ describe("compatibility with the unit policy (B3)", () => {
 });
 
 describe("legacy behaviour", () => {
-  it("no site_settings -> rooms.max_pets is the limit", () => {
-    expect(resolveDogCountLimit(null, 1)).toEqual({ max: 1, source: "room" });
-    expect(
-      resolveDogCountLimit({ max_pets: null, max_pets_unlimited: false }, 3),
-    ).toEqual({ max: 3, source: "room" });
-    const result = evaluate(
-      [dog(5), dog(5)],
-      null,
-      resolveDogCountLimit(null, 1),
-    );
+  it("rooms.max_pets is the limit (per unit since 2026-12-06)", () => {
+    expect(resolveDogCountLimit(1)).toEqual({ max: 1, source: "room" });
+    expect(resolveDogCountLimit(3)).toEqual({ max: 3, source: "room" });
+    expect(resolveDogCountLimit(null)).toEqual({ max: 0, source: "room" });
+    const result = evaluate([dog(5), dog(5)], null, resolveDogCountLimit(1));
     expect(result.mode).toBe(DOG_COMPATIBILITY_MODE.LEGACY);
     expect(result.violations.map(item => item.code)).toEqual([
       DOG_VIOLATION_CODE.TOO_MANY_DOGS,
@@ -174,7 +169,7 @@ describe("legacy behaviour", () => {
   });
 
   it("a room with max_pets 0 says it does not admit dogs", () => {
-    const result = evaluate([dog(5)], null, resolveDogCountLimit(null, 0));
+    const result = evaluate([dog(5)], null, resolveDogCountLimit(0));
     expect(result.violations[0].message).toContain("no admite perros");
   });
 });

@@ -81,14 +81,10 @@ export interface DogPolicyValidationContext extends DogPolicyUnitContext {
   sizeIds: ReadonlySet<number>;
 }
 
-export interface MaxPetsInput {
-  max_pets: number | null;
-  unlimited: boolean;
-}
-
+/** Max dogs answer of a unit dog policy (or the legacy site_settings row). */
 export interface MaxPetsSettings {
   max_pets: number | null;
-  max_pets_unlimited: boolean;
+  max_pets_unlimited: boolean | null;
 }
 
 export interface DogTipspecContext {
@@ -113,6 +109,8 @@ function hasAtMostTwoDecimals(value: number): boolean {
 
 export function emptyDogPolicy(): WizardDogPolicy {
   return {
+    max_pets: null,
+    max_pets_unlimited: null,
     max_size_id: null,
     ppp_allowed: null,
     supplement_mode: null,
@@ -346,6 +344,16 @@ export function parseDogPolicyInput(
   const errors: string[] = [];
   const reader = new NullableReader(body, errors);
 
+  const maxPetsUnlimited = reader.bool("max_pets_unlimited");
+  const maxPets = reader.int(
+    "max_pets",
+    DOG_POLICY_LIMITS.MAX_PETS_MIN,
+    DOG_POLICY_LIMITS.MAX_PETS_MAX,
+  );
+  if (maxPetsUnlimited === true && !isBlank(body.max_pets)) {
+    reader.fail("max_pets", "debe ser null si no hay límite");
+  }
+
   const maxSizeId = reader.int("max_size_id", 1, 2_147_483_647);
   if (maxSizeId !== null && !ctx.sizeIds.has(maxSizeId)) {
     reader.fail("max_size_id", "tamaño desconocido");
@@ -432,6 +440,9 @@ export function parseDogPolicyInput(
   }
 
   const value: WizardDogPolicy = {
+    max_pets: maxPetsUnlimited === true ? null : maxPets,
+    // A number answers the question even if the flag was not sent.
+    max_pets_unlimited: maxPetsUnlimited ?? (maxPets === null ? null : false),
     max_size_id: maxSizeId,
     ppp_allowed: reader.bool("ppp_allowed"),
     supplement_mode: supplementMode,
@@ -462,6 +473,9 @@ export function computeDogPolicyMissing(
 ): string[] {
   const missing: string[] = [];
 
+  if (!isMaxPetsAnswered(policy)) {
+    missing.push("max_pets");
+  }
   if (policy.max_size_id === null) {
     missing.push("max_size_id");
   }
@@ -576,57 +590,21 @@ export function deriveDogTipspec(
   return normalizeCsvIds(ids);
 }
 
-/** Body of PUT /dog-policy/max-pets: {max_pets: 1..5, unlimited: false} or {max_pets: null, unlimited: true}. */
-export function parseMaxPetsInput(body: unknown): ParseResult<MaxPetsInput> {
-  if (!isRecord(body)) {
-    return { ok: false, errors: ["body: formato no válido"] };
-  }
-  const errors: string[] = [];
-  if (typeof body.unlimited !== "boolean") {
-    return { ok: false, errors: ["unlimited: debe ser verdadero o falso"] };
-  }
-  const unlimited = body.unlimited;
-
-  if (unlimited) {
-    if (!isBlank(body.max_pets)) {
-      errors.push("max_pets: debe ser null si no hay límite");
-    }
-    return errors.length > 0
-      ? { ok: false, errors }
-      : { ok: true, value: { max_pets: null, unlimited: true } };
-  }
-
-  const maxPets = toNumber(body.max_pets);
-  if (!Number.isInteger(maxPets)) {
-    errors.push("max_pets: debe ser un número entero");
-  } else if (
-    maxPets < DOG_POLICY_LIMITS.MAX_PETS_MIN ||
-    maxPets > DOG_POLICY_LIMITS.MAX_PETS_MAX
-  ) {
-    errors.push(
-      `max_pets: debe estar entre ${DOG_POLICY_LIMITS.MAX_PETS_MIN} y ${DOG_POLICY_LIMITS.MAX_PETS_MAX}`,
-    );
-  }
-  return errors.length > 0
-    ? { ok: false, errors }
-    : { ok: true, value: { max_pets: maxPets, unlimited: false } };
-}
-
 export function isMaxPetsAnswered(settings: MaxPetsSettings | null): boolean {
   return (
     settings !== null &&
-    (settings.max_pets_unlimited || settings.max_pets !== null)
+    (settings.max_pets_unlimited === true || settings.max_pets !== null)
   );
 }
 
-/** rooms.max_pets for the site setting; null = not answered (keep rooms as is). */
+/** rooms.max_pets for a unit's answer (unlimited -> 99); null = not answered (keep the room as is). */
 export function roomMaxPetsFor(
   settings: MaxPetsSettings | null,
 ): number | null {
   if (settings === null || !isMaxPetsAnswered(settings)) {
     return null;
   }
-  return settings.max_pets_unlimited
+  return settings.max_pets_unlimited === true
     ? DOG_POLICY_LIMITS.UNLIMITED_ROOM_MAX_PETS
     : settings.max_pets;
 }

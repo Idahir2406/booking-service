@@ -185,16 +185,12 @@ export class ProviderInvitationsService {
       );
       // Dog policy is per room (unit_pet_policies, wizard step 3): approve
       // requires step 3 confirmed; pets_draft is no longer used.
-      const maxPets = await tx.findMaxPets(siteId);
-      if (maxPets?.dog_policy_confirmed !== true) {
+      const dogPolicy = await tx.findMaxPets(siteId);
+      if (dogPolicy?.dog_policy_confirmed !== true) {
         throw claimException(CLAIM_ERROR.DOG_POLICY_MISSING);
       }
       const snapshot = approvedRoomPetsSnapshot({
         previous: readPetsSnapshot(property.pets_snapshot),
-        labels: {
-          max_pets: maxPets.max_pets,
-          max_pets_unlimited: maxPets.max_pets_unlimited,
-        },
         reviewedBy: actor?.name ?? "admino",
         now,
       });

@@ -46,6 +46,9 @@ export interface ProviderCancellationPreview {
   sample: { checkin: string; checkout: string; adults: number } | null;
   provider_error: boolean;
   checked_at: string | null;
+  /** Hotel check-in/check-out times as the provider gives them ("HH:MM"), or null. */
+  checkin_time: string | null;
+  checkout_time: string | null;
   rooms: CancellationPreviewRoom[];
 }
 
@@ -85,6 +88,8 @@ export class ProviderCancellationPreviewService {
         sample: null,
         provider_error: false,
         checked_at: null,
+        checkin_time: null,
+        checkout_time: null,
         rooms: [],
       };
     }
@@ -106,6 +111,8 @@ export class ProviderCancellationPreviewService {
       sample: sampleOf(stays[0]),
       provider_error: true,
       checked_at: null,
+      checkin_time: null,
+      checkout_time: null,
       rooms: [],
     });
     if (!this.registry.has(property.provider)) {
@@ -172,11 +179,14 @@ export class ProviderCancellationPreviewService {
               markupRate,
             ),
           };
+    const times = await this.hotelTimes(property);
     const value: ProviderCancellationPreview = {
       provider_site: true,
       sample: sampleOf(sampleStay),
       provider_error: false,
       checked_at: now.toISOString(),
+      checkin_time: times.checkin_time,
+      checkout_time: times.checkout_time,
       rooms: picked.map(pick => ({
         room_id: pick.room_id,
         room_name: pick.room_name,
@@ -194,6 +204,24 @@ export class ProviderCancellationPreviewService {
       value,
     });
     return value;
+  }
+
+  /** Horas del hotel (solo lectura). Un fallo del proveedor no tumba la vista: devuelve null. */
+  private async hotelTimes(property: {
+    provider: string;
+    provider_hotel_id: string;
+  }): Promise<{ checkin_time: string | null; checkout_time: string | null }> {
+    try {
+      const hotel = await this.registry
+        .get(property.provider)
+        .getHotel(property.provider_hotel_id);
+      return { checkin_time: hotel.checkinTime, checkout_time: hotel.checkoutTime };
+    } catch (error) {
+      this.logger.warn(
+        `Hotel times failed for ${property.provider_hotel_id}: ${(error as Error).message}`,
+      );
+      return { checkin_time: null, checkout_time: null };
+    }
   }
 
   private remember(key: string, entry: PreviewCacheEntry): void {

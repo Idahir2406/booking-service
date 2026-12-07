@@ -25,7 +25,6 @@ import {
 } from "../../shared/legacy-db/legacy-tables";
 import { SiteUnitEntity } from "../../site-unit/entities/site-unit.entity";
 import { SiteSettingsEntity } from "../../site-wizard/entities/site-settings.entity";
-import { roomMaxPetsFor } from "../../site-wizard/utils/dog-policy.utils";
 import { computeLegacyDerivedColumns } from "../../site-wizard/utils/site-units.utils";
 import { ProviderError } from "../domain/provider.errors";
 import { computeSellPrice } from "../domain/provider-pricing";
@@ -165,7 +164,8 @@ export class ProviderRoomImportService {
           }),
         ),
         prices,
-        maxPets: roomMaxPetsFor(settings) ?? DEFAULT_ROOM_MAX_PETS,
+        // Max dogs is per unit (step 3 dog policy); new rooms start with the default.
+        maxPets: DEFAULT_ROOM_MAX_PETS,
         catalog,
         rewrittenDescriptions: options.rewrittenDescriptions,
       });

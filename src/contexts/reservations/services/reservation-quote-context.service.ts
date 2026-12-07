@@ -15,7 +15,6 @@ import { toCents } from "../../payments/utils/money.util";
 import {
   type DogSizeRange,
   normalizeDogSizes,
-  type SiteDogLimitSettings,
 } from "../../pet-policies/domain/dog-compatibility";
 import { UnitPetPolicyEntity } from "../../pet-policies/entities/unit-pet-policy.entity";
 import { SiteSettingsEntity } from "../../site-wizard/entities/site-settings.entity";
@@ -34,8 +33,6 @@ export interface QuoteDogContext {
   sizes: DogSizeRange[];
   /** Policy of the unit for species "Perro" (zones + zone catalog loaded). */
   policy: UnitPetPolicyEntity | null;
-  /** null = legacy site without site_settings row. */
-  siteSettings: SiteDogLimitSettings | null;
   /** Paid dog supplies (state yes & is_paid) the traveler can select. */
   dogServices: PricedServiceOption[];
   /** Paid additional services (state yes & is_paid). */
@@ -155,13 +152,6 @@ export class ReservationQuoteContextService {
       policy,
       schedule: scheduleFromRow(settings),
       cribOffer: cribOfferFromSettings(settings),
-      siteSettings: settings
-        ? {
-            max_pets:
-              settings.max_pets === null ? null : Number(settings.max_pets),
-            max_pets_unlimited: Boolean(settings.max_pets_unlimited),
-          }
-        : null,
       dogServices: dogSupplies
         .filter(row => isSellable(row) && row.supply.is_active)
         .sort(

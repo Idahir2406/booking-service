@@ -991,7 +991,6 @@ export class ReservationService {
         extraSelections: dto.extras ?? [],
         sizes: dogContext.sizes,
         policy: toPolicyInput(dogContext.policy),
-        siteSettings: dogContext.siteSettings,
         dogServices: dogContext.dogServices,
         additionalServices: dogContext.additionalServices,
         roomExtras,

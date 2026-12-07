@@ -33,13 +33,6 @@ export function findUnit(
   return payload.units.find(unit => unit.id === roomId);
 }
 
-export function auditableMaxPets(payload: WizardDogPolicyPayload) {
-  return {
-    max_pets: payload.max_pets,
-    max_pets_unlimited: payload.max_pets_unlimited,
-  };
-}
-
 export function auditableUnitDogPolicy(
   payload: WizardDogPolicyPayload,
   roomId: number,

@@ -176,10 +176,17 @@ function dogFacts(
     .map(unit => unit.policy);
   const first = policies.length > 0 ? policies[0] : undefined;
   const facts: DescriptionFactsDogs = {};
-  if (payload.max_pets_unlimited) {
+  // Max dogs is per unit since 2026-12-06: the most permissive unit.
+  if (policies.some(policy => policy.max_pets_unlimited === true)) {
     facts.max_dogs = "sin límite";
-  } else if (payload.max_pets !== null && payload.max_pets > 0) {
-    facts.max_dogs = payload.max_pets;
+  } else {
+    const maxDogs = Math.max(
+      0,
+      ...policies.map(policy => policy.max_pets ?? 0),
+    );
+    if (maxDogs > 0) {
+      facts.max_dogs = maxDogs;
+    }
   }
   if (first !== undefined) {
     const sizes = policies

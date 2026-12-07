@@ -38,7 +38,7 @@ export type ProviderRoomEditableField =
 export const ROOM_DESCRIPTION_MAX = 2000;
 export const DEFAULT_ROOM_BATHROOMS = 1;
 export const DEFAULT_ROOM_MAX_GUESTS = 2;
-/** Fallback rooms.max_pets when step 3 max dogs is not answered yet. */
+/** rooms.max_pets of a new room until its step 3 dog policy answers max dogs. */
 export const DEFAULT_ROOM_MAX_PETS = 1;
 export const ROOM_PHOTO_URLS_MAX = 20;
 export const ROOM_NAME_FALLBACK = "Habitación";

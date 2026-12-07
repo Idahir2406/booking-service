@@ -51,9 +51,17 @@ export class UnitPetPolicyEntity {
   @JoinColumn({ name: "species_id" })
   species!: SpeciesEntity;
 
+  // Max dogs per booking in this unit (1..5); synced to rooms.max_pets
+  // (unlimited -> 99). Both null = no contestado. Was site-level until
+  // 2026-12-06 (site_settings.max_pets, now legacy).
+  @Column({ type: "tinyint", nullable: true })
+  max_pets!: number | null;
+
+  @Column({ type: "boolean", nullable: true })
+  max_pets_unlimited!: boolean | null;
+
   // Max size category admitted (cumulative by rank); null = no contestado.
   // "Sin límite de peso" = the top-rank size (Extra grande, max_kg NULL).
-  // Max number of dogs is site-level: site_settings.max_pets (-> rooms.max_pets)
   @Column({ type: "int", nullable: true })
   max_size_id!: number | null;
 

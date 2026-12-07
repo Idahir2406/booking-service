@@ -37,10 +37,8 @@ import {
   copyDogPolicy,
   deriveDogTipspec,
   emptyDogPolicy,
-  isMaxPetsAnswered,
   MISSING_REASON,
   parseDogPolicyInput,
-  parseMaxPetsInput,
   roomMaxPetsFor,
 } from "../utils/dog-policy.utils";
 import { toNumber } from "../utils/site-units.utils";
@@ -78,8 +76,9 @@ function toNullableNumber(value: number | string | null): number | null {
 }
 
 /**
- * Wizard step 3 ("Perros"): site-level max dogs (site_settings, synced to
- * rooms.max_pets) + one dog policy per unit (unit_pet_policies + zones).
+ * Wizard step 3 ("Perros"): one dog policy per unit (unit_pet_policies +
+ * zones), including the max dogs per booking (synced to that unit's
+ * rooms.max_pets; site_settings.max_pets is legacy since 2026-12-06).
  * Unit policies are drafts; confirm() enforces completeness and derives the
  * legacy dog tipspec ids of v4p_jsites1.
  */
@@ -106,39 +105,6 @@ export class SiteDogPolicyWizardService {
 
   async get(siteId: number): Promise<WizardDogPolicyPayload> {
     await this.assertSiteExists(siteId);
-    return this.buildPayload(siteId, await this.loadCatalog());
-  }
-
-  async updateMaxPets(
-    siteId: number,
-    body: unknown,
-  ): Promise<WizardDogPolicyPayload> {
-    await this.assertSiteExists(siteId);
-    const input = unwrap(parseMaxPetsInput(body));
-    const roomMaxPets = roomMaxPetsFor({
-      max_pets: input.max_pets,
-      max_pets_unlimited: input.unlimited,
-    });
-
-    await this.legacyDb.transaction(async manager => {
-      await this.lockSite(manager, siteId);
-      const table = this.siteSettingsRepository.metadata.tableName;
-      await manager.query(
-        `INSERT INTO \`${table}\` (site_id, max_pets, max_pets_unlimited)
-         VALUES (?, ?, ?)
-         ON DUPLICATE KEY UPDATE
-           max_pets = VALUES(max_pets),
-           max_pets_unlimited = VALUES(max_pets_unlimited)`,
-        [siteId, input.max_pets, input.unlimited ? 1 : 0],
-      );
-      // Every unit of the site (inactive included) follows the site setting
-      await manager.update(
-        RoomEntity,
-        { site_id: siteId },
-        { max_pets: roomMaxPets ?? 0 },
-      );
-    });
-
     return this.buildPayload(siteId, await this.loadCatalog());
   }
 
@@ -214,9 +180,6 @@ export class SiteDogPolicyWizardService {
     const payload = await this.buildPayload(siteId, catalog);
 
     const errors: string[] = [];
-    if (!payload.max_pets_answered) {
-      errors.push(`max_pets: ${MISSING_REASON}`);
-    }
     const activeUnits = payload.units.filter(unit => unit.is_active);
     if (activeUnits.length === 0) {
       errors.push("units: Añade al menos una unidad en el paso 2");
@@ -301,6 +264,8 @@ export class SiteDogPolicyWizardService {
     const entity = repository.merge(
       existing ?? repository.create({ room_id: roomId, species_id: speciesId }),
       {
+        max_pets: policy.max_pets,
+        max_pets_unlimited: policy.max_pets_unlimited,
         max_size_id: policy.max_size_id,
         ppp_allowed: policy.ppp_allowed,
         supplement_mode: policy.supplement_mode,
@@ -318,6 +283,16 @@ export class SiteDogPolicyWizardService {
       },
     );
     const saved = await repository.save(entity);
+
+    // The room carries the unit's limit for availability and the quote.
+    const roomMaxPets = roomMaxPetsFor(policy);
+    if (roomMaxPets !== null) {
+      await manager.update(
+        RoomEntity,
+        { id: roomId },
+        { max_pets: roomMaxPets },
+      );
+    }
 
     await manager.delete(UnitPetPolicyZoneEntity, { policy_id: saved.id });
     if (policy.zones.length > 0) {
@@ -338,13 +313,10 @@ export class SiteDogPolicyWizardService {
     siteId: number,
     catalog: DogCatalog,
   ): Promise<WizardDogPolicyPayload> {
-    const [settings, rooms] = await Promise.all([
-      this.siteSettingsRepository.findOne({ where: { site_id: siteId } }),
-      this.roomsRepository.find({
-        where: { site_id: siteId },
-        order: { sort_order: "ASC", id: "ASC" },
-      }),
-    ]);
+    const rooms = await this.roomsRepository.find({
+      where: { site_id: siteId },
+      order: { sort_order: "ASC", id: "ASC" },
+    });
 
     const roomIds = rooms.map(room => room.id);
     const siteUnitIds = [
@@ -390,18 +362,7 @@ export class SiteDogPolicyWizardService {
       };
     });
 
-    const maxPetsSettings = settings
-      ? {
-          max_pets: settings.max_pets,
-          max_pets_unlimited: settings.max_pets_unlimited,
-        }
-      : null;
-    return {
-      max_pets: settings?.max_pets ?? null,
-      max_pets_unlimited: settings?.max_pets_unlimited ?? false,
-      max_pets_answered: isMaxPetsAnswered(maxPetsSettings),
-      units,
-    };
+    return { units };
   }
 
   private toWizardPolicy(
@@ -419,6 +380,11 @@ export class SiteDogPolicyWizardService {
     );
 
     return {
+      max_pets: row.max_pets === null ? null : Number(row.max_pets),
+      max_pets_unlimited:
+        row.max_pets_unlimited === null
+          ? null
+          : Boolean(row.max_pets_unlimited),
       max_size_id: row.max_size_id,
       ppp_allowed: row.ppp_allowed,
       supplement_mode: row.supplement_mode,

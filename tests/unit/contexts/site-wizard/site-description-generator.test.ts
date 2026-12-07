@@ -54,6 +54,7 @@ const UNITS: WizardUnitsPayload = {
       description: null,
       price_per_night: 150,
       max_guests: 6,
+      max_children: 0,
       bathrooms: 2,
       is_active: true,
       sort_order: 10,
@@ -86,6 +87,7 @@ const UNITS: WizardUnitsPayload = {
       description: null,
       price_per_night: 0,
       max_guests: 2,
+      max_children: 0,
       bathrooms: 1,
       is_active: false,
       sort_order: 20,
@@ -97,9 +99,6 @@ const UNITS: WizardUnitsPayload = {
 };
 
 const DOGS: WizardDogPolicyPayload = {
-  max_pets: 2,
-  max_pets_unlimited: false,
-  max_pets_answered: true,
   units: [
     {
       room_id: 1,
@@ -109,6 +108,8 @@ const DOGS: WizardDogPolicyPayload = {
       is_active: true,
       missing: [],
       policy: {
+        max_pets: 2,
+        max_pets_unlimited: false,
         max_size_id: 3,
         ppp_allowed: false,
         supplement_mode: null,

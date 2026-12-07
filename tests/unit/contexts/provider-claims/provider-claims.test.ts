@@ -27,6 +27,8 @@ const SITE_ID = 42;
 
 function policy(overrides: Partial<WizardDogPolicy> = {}): WizardDogPolicy {
   return {
+    max_pets: 2,
+    max_pets_unlimited: false,
     max_size_id: 2,
     ppp_allowed: false,
     supplement_mode: "per_pet_night",
@@ -317,7 +319,7 @@ describe("submit / review lifecycle", () => {
     });
     expect(property.pets_draft).toBeNull();
     expect(property.pets_snapshot.provider_pet_policy.text).toBe("Pets allowed");
-    expect(String(property.pets_snapshot.petPolicy.text)).toContain("hasta 2 perros");
+    expect(String(property.pets_snapshot.petPolicy.text)).toContain("cada habitación");
     expect(ctx.mailer.sendPublished).toHaveBeenCalledWith(expect.objectContaining({ kind: "initial" }));
   });
 

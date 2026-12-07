@@ -99,7 +99,6 @@ export function pricingInput(
     extraSelections: [],
     sizes: DOG_SIZES,
     policy: null,
-    siteSettings: null,
     dogServices: [],
     additionalServices: [],
     roomExtras: [],

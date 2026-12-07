@@ -13,7 +13,6 @@ import {
   emptyDogPolicy,
   isMaxPetsAnswered,
   parseDogPolicyInput,
-  parseMaxPetsInput,
   roomMaxPetsFor,
 } from "@/contexts/site-wizard/utils/dog-policy.utils";
 
@@ -72,6 +71,8 @@ const ctx: DogPolicyValidationContext = {
 function complete(overrides: Partial<WizardDogPolicy> = {}): WizardDogPolicy {
   return {
     ...emptyDogPolicy(),
+    max_pets: 2,
+    max_pets_unlimited: false,
     max_size_id: 2,
     ppp_allowed: false,
     supplement_mode: "none",
@@ -281,6 +282,7 @@ describe("computeDogPolicyMissing", () => {
 
   it("lists every base field of an empty policy (notes never)", () => {
     expect(computeDogPolicyMissing(emptyDogPolicy(), unitCtx)).toEqual([
+      "max_pets",
       "max_size_id",
       "ppp_allowed",
       "supplement_mode",
@@ -419,41 +421,48 @@ describe("copyDogPolicy", () => {
   });
 });
 
-describe("parseMaxPetsInput / roomMaxPetsFor", () => {
-  it("accepts a limit or unlimited", () => {
-    expect(parseMaxPetsInput({ max_pets: 3, unlimited: false })).toEqual({
-      ok: true,
-      value: { max_pets: 3, unlimited: false },
+describe("max dogs per unit (2026-12-06)", () => {
+  it("accepts a limit or unlimited in the unit policy", () => {
+    const limited = parseDogPolicyInput({ max_pets: 3 }, ctx);
+    expect(limited.ok && limited.value).toMatchObject({
+      max_pets: 3,
+      max_pets_unlimited: false,
     });
-    expect(parseMaxPetsInput({ max_pets: null, unlimited: true })).toEqual({
-      ok: true,
-      value: { max_pets: null, unlimited: true },
-    });
-  });
-
-  it("rejects incoherent or out of range bodies", () => {
-    expect(parseMaxPetsInput({ max_pets: 2, unlimited: true })).toEqual({
-      ok: false,
-      errors: ["max_pets: debe ser null si no hay límite"],
-    });
-    expect(parseMaxPetsInput({ max_pets: null, unlimited: false })).toEqual({
-      ok: false,
-      errors: ["max_pets: debe ser un número entero"],
-    });
-    expect(parseMaxPetsInput({ max_pets: 6, unlimited: false })).toEqual({
-      ok: false,
-      errors: ["max_pets: debe estar entre 1 y 5"],
-    });
-    expect(parseMaxPetsInput({ max_pets: 2 })).toEqual({
-      ok: false,
-      errors: ["unlimited: debe ser verdadero o falso"],
+    const unlimited = parseDogPolicyInput({ max_pets_unlimited: true }, ctx);
+    expect(unlimited.ok && unlimited.value).toMatchObject({
+      max_pets: null,
+      max_pets_unlimited: true,
     });
   });
 
-  it("maps the site setting to rooms.max_pets", () => {
+  it("rejects incoherent or out of range answers", () => {
+    expect(parseErrors({ max_pets: 2, max_pets_unlimited: true })).toEqual([
+      "max_pets: debe ser null si no hay límite",
+    ]);
+    expect(parseErrors({ max_pets: 6 })).toHaveLength(1);
+    expect(parseErrors({ max_pets: 0 })).toHaveLength(1);
+  });
+
+  it("is missing until a number or «Sin límite» is chosen", () => {
+    const unitCtx = { zonesById, isFullUse: false };
+    expect(
+      computeDogPolicyMissing(
+        complete({ max_pets: null, max_pets_unlimited: false }),
+        unitCtx,
+      ),
+    ).toEqual(["max_pets"]);
+    expect(
+      computeDogPolicyMissing(
+        complete({ max_pets: null, max_pets_unlimited: true }),
+        unitCtx,
+      ),
+    ).toEqual([]);
+  });
+
+  it("maps the unit answer to rooms.max_pets", () => {
     expect(roomMaxPetsFor(null)).toBeNull();
     expect(
-      roomMaxPetsFor({ max_pets: null, max_pets_unlimited: false }),
+      roomMaxPetsFor({ max_pets: null, max_pets_unlimited: null }),
     ).toBeNull();
     expect(roomMaxPetsFor({ max_pets: 2, max_pets_unlimited: false })).toBe(2);
     expect(roomMaxPetsFor({ max_pets: null, max_pets_unlimited: true })).toBe(
