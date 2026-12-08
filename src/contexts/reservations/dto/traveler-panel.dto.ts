@@ -76,6 +76,8 @@ export interface TravelerPriceLineDto {
   unit_amount_cents: number;
   amount_cents: number;
   is_optional: boolean;
+  /** Paid at the hotel, not charged by V4P (provider sites). */
+  pay_at_property: boolean;
 }
 
 export interface TravelerPolicyDto {

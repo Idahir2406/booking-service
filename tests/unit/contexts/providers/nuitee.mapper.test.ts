@@ -7,6 +7,7 @@ import {
   mapCancelResponse,
   mapFacilitiesResponse,
   mapHotelResponse,
+  mapHotelReviewsResponse,
   mapHotelSearchResponse,
   mapPrebookResponse,
   mapRatesResponse,
@@ -407,5 +408,46 @@ describe("nuitee.mapper · hotel content", () => {
       { id: 9, name: "Parking" },
     ]);
     expect(mapFacilitiesResponse(null)).toEqual([]);
+  });
+});
+
+describe("mapHotelReviewsResponse", () => {
+  it("maps reviews and drops rows without any text", () => {
+    const reviews = mapHotelReviewsResponse({
+      data: [
+        {
+          averageScore: 9,
+          country: "us",
+          type: "family with young children",
+          name: "Daisha",
+          date: "2024-06-20 04:10:14",
+          headline: "The stay was pleasant",
+          language: "en",
+          pros: "Beachfront",
+          cons: "",
+          source: "Nuitee",
+        },
+        { averageScore: 4, name: "Empty", headline: null, pros: null, cons: null },
+      ],
+    });
+    expect(reviews).toEqual([
+      {
+        averageScore: 9,
+        name: "Daisha",
+        country: "us",
+        travelerType: "family with young children",
+        date: "2024-06-20 04:10:14",
+        headline: "The stay was pleasant",
+        language: "en",
+        pros: "Beachfront",
+        cons: null,
+        source: "Nuitee",
+      },
+    ]);
+  });
+
+  it("returns [] for missing or malformed payloads", () => {
+    expect(mapHotelReviewsResponse(null)).toEqual([]);
+    expect(mapHotelReviewsResponse({ data: "x" })).toEqual([]);
   });
 });

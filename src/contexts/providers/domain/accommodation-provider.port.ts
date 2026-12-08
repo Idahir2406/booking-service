@@ -4,6 +4,7 @@ import type {
   PrebookResult,
   ProviderBookInput,
   ProviderFacility,
+  ProviderGuestReview,
   ProviderHotel,
   ProviderHotelRates,
   ProviderHotelSearchQuery,
@@ -32,6 +33,9 @@ export interface AccommodationProvider {
 
   /** Full hotel content (description, images, pets). */
   getHotel(hotelId: string): Promise<ProviderHotel>;
+
+  /** Guest reviews for display only (not stored). Empty when none. */
+  getHotelReviews(hotelId: string): Promise<ProviderGuestReview[]>;
 
   /** Live net rates (margin 0). Hotels without availability are omitted. */
   searchRates(query: ProviderRateQuery): Promise<ProviderHotelRates[]>;

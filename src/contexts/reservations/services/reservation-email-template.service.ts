@@ -628,6 +628,18 @@ export class ReservationEmailTemplateService {
         });
       }
 
+      case "provider_reservation_hotel": {
+        return dispatch((payload.provider_hotel_email ?? "").trim(), {
+          subject: "Nueva reserva desde Viajes4Patas",
+          intro:
+            "Un viajero con perro ha reservado en tu hotel a través de Viajes4Patas. La reserva te llega también por tu channel o extranet; aquí tienes los detalles para preparar su llegada.",
+          outro:
+            "Viajes4Patas no cobra los importes «a pagar en el hotel»: cóbralos directamente al viajero durante su estancia.",
+          roleLabel: "hotel",
+          extraHtml: this.providerHotelHtml(payload),
+        });
+      }
+
       case "provider_reservation_failed": {
         return dispatch(guestEmail, {
           subject: "No hemos podido confirmar tu reserva",
@@ -652,6 +664,90 @@ export class ReservationEmailTemplateService {
         return null;
       }
     }
+  }
+
+  /**
+   * Provider hotel notice: booking refs, room, board, dogs, cribs and the
+   * pay-at-hotel block. No online price (the hotel is paid by its channel).
+   */
+  private providerHotelHtml(payload: ReservationEmailPayload): string {
+    const details = payload.provider ?? {};
+    const rows: [string, string][] = [];
+    if (details.hotel_confirmation_code) {
+      rows.push(["Código de confirmación", details.hotel_confirmation_code]);
+    }
+    if (details.booking_id) {
+      rows.push(["Localizador", details.booking_id]);
+    }
+    if (details.room_name) {
+      rows.push(["Habitación", details.room_name]);
+    }
+    if (details.board_name) {
+      rows.push(["Régimen", details.board_name]);
+    }
+    let html = rows.length > 0 ? emailCard(emailDetailRows(rows)) : "";
+    html += this.dogsHtml(payload);
+    html += this.payAtPropertyHtml(payload, "hotel");
+    const cribsCount = payload.cribs_count ?? 0;
+    if (cribsCount > 0) {
+      html += `<p><strong>${this.escapeHtml("Cunas solicitadas")}</strong><br>${this.escapeHtml(String(cribsCount))}</p><br>`;
+    }
+    const scheduleText = (payload.schedule_text ?? "").trim();
+    if (scheduleText !== "") {
+      html += `<p><strong>${this.escapeHtml("Horario")}</strong><br>${this.escapeHtml(scheduleText)}</p><br>`;
+    }
+    return html;
+  }
+
+  private dogsHtml(payload: ReservationEmailPayload): string {
+    const dogs = payload.dogs ?? [];
+    if (dogs.length === 0) {
+      return "";
+    }
+    let html = `<p><strong>${this.escapeHtml("Perros declarados")}</strong></p><ul>`;
+    for (const dog of dogs) {
+      const parts = [
+        dog.name ?? "Perro",
+        `${dog.weight_kg} kg`,
+        dog.size ?? "",
+        dog.is_ppp ? "PPP" : "",
+      ].filter(part => part !== "");
+      html += `<li>${this.escapeHtml(parts.join(" · "))}</li>`;
+    }
+    return `${html}</ul>`;
+  }
+
+  /**
+   * Lines the traveler pays at the hotel (provider sites): own block with
+   * subtotal and an explicit note that V4P does not charge them.
+   */
+  private payAtPropertyHtml(
+    payload: ReservationEmailPayload,
+    audience: "guest" | "hotel",
+  ): string {
+    const lines = (payload.price_lines ?? []).filter(
+      line => line.pay_at_property === true,
+    );
+    if (lines.length === 0) {
+      return "";
+    }
+    const rows: [string, string][] = lines.map(line => [
+      line.detail ? `${line.description} (${line.detail})` : line.description,
+      this.money(line.amount_cents),
+    ]);
+    const subtotal = lines.reduce((sum, line) => sum + line.amount_cents, 0);
+    const note =
+      audience === "guest"
+        ? "Estos importes no se cobran en Viajes4Patas: los pagas directamente en el hotel durante tu estancia. Son una estimación según los precios del hotel."
+        : "El viajero pagará estos importes directamente en el hotel. Viajes4Patas no los cobra.";
+    return (
+      `<p><strong>${this.escapeHtml("A pagar en el hotel")}</strong></p>` +
+      emailAmountRows(rows, [
+        "Total a pagar en el hotel",
+        this.money(subtotal),
+      ]) +
+      `<p>${this.escapeHtml(note)}</p><br>`
+    );
   }
 
   /** Provider voucher: confirmation code, room, taxes at the property, pets. */
@@ -1097,24 +1193,17 @@ export class ReservationEmailTemplateService {
     audience: "guest" | "host" = "guest",
   ): string {
     const chargePending = payload.charge_pending === true;
-    let html = "";
-    const dogs = payload.dogs ?? [];
-    if (dogs.length > 0) {
-      html += `<p><strong>${this.escapeHtml("Perros declarados")}</strong></p><ul>`;
-      for (const dog of dogs) {
-        const parts = [
-          dog.name ?? "Perro",
-          `${dog.weight_kg} kg`,
-          dog.size ?? "",
-          dog.is_ppp ? "PPP" : "",
-        ].filter(part => part !== "");
-        html += `<li>${this.escapeHtml(parts.join(" · "))}</li>`;
-      }
-      html += "</ul>";
-    }
-    const lines = payload.price_lines ?? [];
+    let html = this.dogsHtml(payload);
+    const lines = (payload.price_lines ?? []).filter(
+      line => line.pay_at_property !== true,
+    );
+    const payAtHotel = this.payAtPropertyHtml(payload, "guest");
     if (lines.length > 0) {
-      html += `<p><strong>${this.escapeHtml("Desglose del precio")}</strong></p>`;
+      html += `<p><strong>${this.escapeHtml(
+        payAtHotel === ""
+          ? "Desglose del precio"
+          : "Desglose del precio (pago online)",
+      )}</strong></p>`;
       const amountRows: [string, string][] = lines.map(line => {
         const label = line.detail
           ? `${line.description} (${line.detail})`
@@ -1131,6 +1220,7 @@ export class ReservationEmailTemplateService {
             ];
       html += emailAmountRows(amountRows, totalRow);
     }
+    html += payAtHotel;
     const deposit = payload.deposit ?? null;
     if (deposit?.required && deposit.message) {
       html += `<p><strong>${this.escapeHtml("Fianza")}</strong><br>${this.escapeHtml(deposit.message)}</p><br>`;

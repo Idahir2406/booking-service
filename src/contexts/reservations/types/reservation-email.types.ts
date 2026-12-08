@@ -53,6 +53,7 @@ export type ReservationEmailType =
   | "deferred_penalty_failed_admin"
   // Provider reservations (source = nuitee): voucher, failed book, admin alert
   | "provider_reservation_confirmed"
+  | "provider_reservation_hotel"
   | "provider_reservation_failed"
   | "provider_reservation_admin_alert";
 
@@ -87,6 +88,8 @@ export interface ReservationEmailPriceLine {
   detail: string | null;
   amount_cents: number;
   is_optional: boolean;
+  /** Paid at the hotel, not charged by V4P (provider sites). */
+  pay_at_property?: boolean;
 }
 
 /** F2: informative deposit (A26: not charged by V4P). */
@@ -153,7 +156,10 @@ export interface ReservationEmailPayload {
   charge_at?: string;
   /** F2 confirmation breakdown (only when the reservation has a snapshot). */
   price_lines?: ReservationEmailPriceLine[];
+  /** Charged online (excludes pay-at-property lines). */
   total_cents?: number;
+  /** Provider hotel (site.email) for provider_reservation_hotel. */
+  provider_hotel_email?: string;
   deposit?: ReservationEmailDeposit | null;
   dogs?: ReservationEmailDog[];
   /** Provider reservations (source = nuitee). */

@@ -2,7 +2,10 @@ import type { ProviderSiteAvailability } from "../../providers/domain/provider-n
 import type { FeedbackSummaryDto } from "../dto/feedback-summary.dto";
 import type { PublicRoomCalendarDto } from "../dto/public-room-calendar.dto";
 import type { ReservationWithRoomName } from "../dto/reservation-with-room.dto";
-import type { PublicRoomProviderNights } from "../services/reservation-occupancy.service";
+import type {
+  PublicRoomProviderNights,
+  PublicSiteProviderNights,
+} from "../services/reservation-occupancy.service";
 import type { SiteOccupancy } from "../utils/reservation-occupancy.util";
 
 import {
@@ -123,6 +126,19 @@ export class ReservationController {
     @Query("from") from: string,
   ): Promise<PublicRoomProviderNights> {
     return this.occupancyService.getPublicRoomProviderNights(room_id, from);
+  }
+
+  /**
+   * /reservar step 1 picker of a provider site (no room yet): 7 nights from
+   * `from`, available if any room has an offer. Internal, like by-room.
+   */
+  @Get("by-site/:site_id/provider-nights")
+  @UseGuards(InternalApiKeyGuard)
+  getPublicSiteProviderNights(
+    @Param("site_id", ParseIntPipe) site_id: number,
+    @Query("from") from: string,
+  ): Promise<PublicSiteProviderNights> {
+    return this.occupancyService.getPublicSiteProviderNights(site_id, from);
   }
 
   @Get("public/rooms/:room_id/calendar")

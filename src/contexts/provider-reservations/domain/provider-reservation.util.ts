@@ -91,6 +91,40 @@ export function buildDogRemarks(
   return truncate(text, maxLength);
 }
 
+export interface PayAtHotelItem {
+  description: string;
+  amount_cents: number;
+}
+
+/**
+ * Hotel remark for the provider booking: dogs first, then what the traveler
+ * chose to pay at the hotel (extras, services, cribs) with the total. Capped
+ * at maxLength (the dogs part keeps priority).
+ */
+export function buildProviderRemarks(
+  dogs: readonly ProviderBookingDogRecord[],
+  petsCount: number,
+  payAtHotel: readonly PayAtHotelItem[],
+  maxLength: number = PROVIDER_REMARKS_MAX_LENGTH,
+): string | null {
+  const dogText = buildDogRemarks(dogs, petsCount, maxLength);
+  const items = payAtHotel.filter(item => item.description.trim() !== "");
+  if (items.length === 0) {
+    return dogText;
+  }
+  const totalCents = items.reduce((sum, item) => sum + item.amount_cents, 0);
+  const extrasText = `A pagar en el hotel (${formatEuros(totalCents)}): ${items
+    .map(item => `${item.description.trim()} ${formatEuros(item.amount_cents)}`)
+    .join("; ")}.`;
+  const text = dogText === null ? extrasText : `${dogText} ${extrasText}`;
+  return truncate(text, maxLength);
+}
+
+function formatEuros(cents: number): string {
+  const value = Math.round(cents) / 100;
+  return `${Number.isInteger(value) ? String(value) : value.toFixed(2).replace(".", ",")} €`;
+}
+
 function formatWeight(weightKg: number): string {
   const value = Number(weightKg);
   if (!Number.isFinite(value)) {

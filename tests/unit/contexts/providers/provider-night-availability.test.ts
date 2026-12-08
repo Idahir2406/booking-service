@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildProviderNightRooms,
+  mergeSiteNights,
   PROVIDER_NIGHT_STATE,
   queryableNights,
   sellableRoomIds,
@@ -46,7 +47,9 @@ describe("provider night availability", () => {
   });
 
   it("never queries past nights", () => {
-    expect(queryableNights(["2026-11-29", "2026-11-30", "2026-12-01"], "2026-11-30")).toEqual(["2026-11-30", "2026-12-01"]);
+    expect(
+      queryableNights(["2026-11-29", "2026-11-30", "2026-12-01"], "2026-11-30"),
+    ).toEqual(["2026-11-30", "2026-12-01"]);
   });
 
   it("maps nights to available / no_offer / unknown per mapped room", () => {
@@ -70,5 +73,43 @@ describe("provider night availability", () => {
       PROVIDER_NIGHT_STATE.UNKNOWN,
     ]);
     expect(rooms[1].nights[0].state).toBe(PROVIDER_NIGHT_STATE.NO_OFFER);
+  });
+});
+
+describe("mergeSiteNights", () => {
+  const { AVAILABLE, NO_OFFER, UNKNOWN } = PROVIDER_NIGHT_STATE;
+  it("is available when any room has an offer, closed only if every room has none", () => {
+    const merged = mergeSiteNights(
+      ["2027-03-01", "2027-03-02", "2027-03-03"],
+      [
+        {
+          room_id: 1,
+          nights: [
+            { date: "2027-03-01", state: NO_OFFER },
+            { date: "2027-03-02", state: NO_OFFER },
+            { date: "2027-03-03", state: UNKNOWN },
+          ],
+        },
+        {
+          room_id: 2,
+          nights: [
+            { date: "2027-03-01", state: AVAILABLE },
+            { date: "2027-03-02", state: NO_OFFER },
+            { date: "2027-03-03", state: NO_OFFER },
+          ],
+        },
+      ],
+    );
+    expect(merged.map(cell => cell.state)).toEqual([
+      AVAILABLE,
+      NO_OFFER,
+      UNKNOWN,
+    ]);
+  });
+
+  it("is unknown without rooms", () => {
+    expect(mergeSiteNights(["2027-03-01"], [])).toEqual([
+      { date: "2027-03-01", state: UNKNOWN },
+    ]);
   });
 });

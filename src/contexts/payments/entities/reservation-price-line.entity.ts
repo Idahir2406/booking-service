@@ -26,6 +26,23 @@ export type PriceLineType =
 
 export const PRICE_LINE_TYPES = Object.values(PRICE_LINE_TYPE);
 
+/**
+ * Who collects the line. `property`: shown to the traveler and the hotel but
+ * paid at the hotel (provider sites: extras, paid services and cribs), never
+ * charged by V4P nor part of total/commission/refund bases.
+ */
+export const PRICE_LINE_PAYABLE_AT = {
+  ONLINE: "online",
+  PROPERTY: "property",
+} as const;
+
+export type PriceLinePayableAt =
+  (typeof PRICE_LINE_PAYABLE_AT)[keyof typeof PRICE_LINE_PAYABLE_AT];
+
+export const PRICE_LINE_PAYABLE_AT_VALUES = Object.values(
+  PRICE_LINE_PAYABLE_AT,
+);
+
 /** Only these types may carry a negative amount. */
 export const NEGATIVE_ALLOWED_LINE_TYPES: readonly PriceLineType[] = [
   PRICE_LINE_TYPE.DISCOUNT,
@@ -77,6 +94,13 @@ export class ReservationPriceLineEntity {
 
   @Column({ type: "boolean", default: true })
   is_penalizable!: boolean;
+
+  @Column({
+    type: "enum",
+    enum: PRICE_LINE_PAYABLE_AT_VALUES,
+    default: PRICE_LINE_PAYABLE_AT.ONLINE,
+  })
+  payable_at!: PriceLinePayableAt;
 
   @Column({ type: "json", nullable: true })
   metadata?: Record<string, unknown> | null;

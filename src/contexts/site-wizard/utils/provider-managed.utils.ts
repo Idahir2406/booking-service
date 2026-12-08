@@ -22,68 +22,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function itemHasPrice(item: unknown): boolean {
-  if (!isRecord(item)) {
-    return false;
-  }
-  const price = item.price;
-  return (
-    item.is_paid === true ||
-    (price !== undefined && price !== null && price !== "") ||
-    (item.pricing_mode !== undefined && item.pricing_mode !== null)
-  );
-}
-
-/** PUT services body with a paid supply/service (not allowed for providers). */
-export function servicesBodyHasPrices(body: unknown): boolean {
-  if (!isRecord(body)) {
-    return false;
-  }
-  return ["dog_supplies", "additional_services"].some(key => {
-    const list = body[key];
-    return Array.isArray(list) && list.some(item => itemHasPrice(item));
-  });
-}
-
-function stripItem(item: unknown): unknown {
-  if (!isRecord(item)) {
-    return item;
-  }
-  return {
-    ...item,
-    is_paid: item.is_paid === true ? null : (item.is_paid ?? null),
-    price: null,
-    pricing_mode: null,
-  };
-}
-
-/**
- * Provider profiles: services yes, prices no (the provider sells). Paid
- * flags and prices of supplies, services and cribs are dropped (never
- * rejected) before the normal step 4 validation.
- */
-export function stripServicePrices(body: unknown): unknown {
-  if (!isRecord(body)) {
-    return body;
-  }
-  const next: Record<string, unknown> = { ...body };
-  for (const key of ["dog_supplies", "additional_services"]) {
-    const list = body[key];
-    if (Array.isArray(list)) {
-      next[key] = list.map(item => stripItem(item));
-    }
-  }
-  if (isRecord(body.cribs)) {
-    next.cribs = {
-      ...body.cribs,
-      is_paid: false,
-      price: null,
-      pricing_mode: null,
-    };
-  }
-  return next;
-}
-
 /** Fields of step 1 a provider profile keeps from the import. */
 export const PROVIDER_LOCKED_PROPERTY_FIELDS = [
   "name",

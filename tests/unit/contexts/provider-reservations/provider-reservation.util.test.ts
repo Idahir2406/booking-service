@@ -4,6 +4,7 @@ import {
 } from "@/src/contexts/provider-reservations/domain/provider-reservation.types";
 import {
   buildDogRemarks,
+  buildProviderRemarks,
   decideQuoteReconfirmation,
   isPrebookStale,
   parseChildrenAges,
@@ -161,5 +162,36 @@ describe("pendingTimeoutReason", () => {
         reservationCreatedAt: null,
       }),
     ).toBe(PROVIDER_FAILURE_REASON.AUTHORIZATION_EXPIRING);
+  });
+});
+
+describe("buildProviderRemarks", () => {
+  it("keeps the dog remark when nothing is paid at the hotel", () => {
+    expect(buildProviderRemarks([], 1, [])).toBe("Viajan 1 perro.");
+    expect(buildProviderRemarks([], 0, [])).toBeNull();
+  });
+
+  it("adds what the traveler pays at the hotel with its total", () => {
+    expect(
+      buildProviderRemarks([], 1, [
+        { description: "Cuna", amount_cents: 1000 },
+        { description: "Cama para perro", amount_cents: 550 },
+      ]),
+    ).toBe(
+      "Viajan 1 perro. A pagar en el hotel (15,50 €): Cuna 10 €; Cama para perro 5,50 €.",
+    );
+  });
+
+  it("respects the length cap", () => {
+    const text = buildProviderRemarks(
+      [],
+      1,
+      Array.from({ length: 20 }, (_, index) => ({
+        description: `Servicio extra número ${index}`,
+        amount_cents: 1000,
+      })),
+    );
+    expect(text?.length).toBeLessThanOrEqual(250);
+    expect(text?.endsWith("…")).toBe(true);
   });
 });

@@ -24,6 +24,7 @@ import { InjectRepository } from "@nestjs/typeorm";
 import { In, Repository } from "typeorm";
 
 import {
+  isPayAtProperty,
   type PriceLineDraft,
   summarizePriceLines,
 } from "../../payments/domain/price-lines";
@@ -269,7 +270,8 @@ export class TravelerReservationPanelService {
       ),
       extras: this.snapshotList<SnapshotSelectedExtra>(snapshot, "extras"),
       price_lines: lines.map(line => this.toPriceLineDto(line)),
-      totals: snapshot?.totals ?? summarizePriceLines(lines),
+      // Always from the lines: old snapshots have no property_cents.
+      totals: summarizePriceLines(lines),
       policy: this.buildPolicy(reservation, snapshot),
       payments: payments.map(payment => this.toPaymentDto(payment)),
       refunds: refunds.map(refund => this.toRefundDto(refund)),
@@ -635,6 +637,7 @@ export class TravelerReservationPanelService {
       unit_amount_cents: line.unit_amount_cents,
       amount_cents: line.amount_cents,
       is_optional: line.is_optional,
+      pay_at_property: isPayAtProperty(line),
     };
   }
 

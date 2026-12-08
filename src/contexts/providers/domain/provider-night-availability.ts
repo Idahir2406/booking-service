@@ -122,3 +122,30 @@ export function buildProviderNightRooms(
       }),
     }));
 }
+
+/**
+ * Whole-hotel view of the /reservar step 1 picker (no room chosen yet): a
+ * night is available when at least one room has an offer, no_offer when
+ * every checked room has none, unknown otherwise. Orientative only (1 night,
+ * reference adults): the room step re-checks the real stay.
+ */
+export function mergeSiteNights(
+  nights: readonly string[],
+  rooms: readonly ProviderNightRoom[],
+): ProviderNightCell[] {
+  return nights.map(date => {
+    const states = rooms.map(
+      room => room.nights.find(cell => cell.date === date)?.state,
+    );
+    let state: ProviderNightState = PROVIDER_NIGHT_STATE.UNKNOWN;
+    if (states.includes(PROVIDER_NIGHT_STATE.AVAILABLE)) {
+      state = PROVIDER_NIGHT_STATE.AVAILABLE;
+    } else if (
+      states.length > 0 &&
+      states.every(value => value === PROVIDER_NIGHT_STATE.NO_OFFER)
+    ) {
+      state = PROVIDER_NIGHT_STATE.NO_OFFER;
+    }
+    return { date, state };
+  });
+}

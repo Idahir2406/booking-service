@@ -1,6 +1,8 @@
 import {
   NEGATIVE_ALLOWED_LINE_TYPES,
+  PRICE_LINE_PAYABLE_AT,
   PRICE_LINE_TYPE,
+  type PriceLinePayableAt,
   type PriceLineType,
 } from "../entities/reservation-price-line.entity";
 import {
@@ -21,10 +23,19 @@ export interface PriceLineDraft {
   is_optional: boolean;
   is_commissionable: boolean;
   is_penalizable: boolean;
+  /** Default online. `property` = paid at the hotel, outside every total. */
+  payable_at?: PriceLinePayableAt;
   metadata?: Record<string, unknown> | null;
 }
 
+export function isPayAtProperty(line: {
+  payable_at?: PriceLinePayableAt | null;
+}): boolean {
+  return line.payable_at === PRICE_LINE_PAYABLE_AT.PROPERTY;
+}
+
 export interface PriceLinesSummary {
+  /** Charged online (excludes lines paid at the hotel). */
   total_cents: Cents;
   /** A3: base V4P commission is computed on. */
   commissionable_cents: Cents;
@@ -32,6 +43,8 @@ export interface PriceLinesSummary {
   penalizable_cents: Cents;
   optional_cents: Cents;
   non_commissionable_cents: Cents;
+  /** Paid at the hotel, never charged by V4P. */
+  property_cents: Cents;
 }
 
 export function validatePriceLine(line: PriceLineDraft): void {
@@ -56,12 +69,17 @@ export function validatePriceLine(line: PriceLineDraft): void {
 export function summarizePriceLines(
   lines: readonly Pick<
     PriceLineDraft,
-    "amount_cents" | "is_optional" | "is_commissionable" | "is_penalizable"
+    | "amount_cents"
+    | "is_optional"
+    | "is_commissionable"
+    | "is_penalizable"
+    | "payable_at"
   >[],
 ): PriceLinesSummary {
+  const online = lines.filter(line => !isPayAtProperty(line));
   const amounts = (predicate: (line: (typeof lines)[number]) => boolean) =>
     sumCents(
-      lines.filter(line => predicate(line)).map(line => line.amount_cents),
+      online.filter(line => predicate(line)).map(line => line.amount_cents),
     );
   return {
     total_cents: amounts(() => true),
@@ -69,6 +87,11 @@ export function summarizePriceLines(
     penalizable_cents: amounts(line => line.is_penalizable),
     optional_cents: amounts(line => line.is_optional),
     non_commissionable_cents: amounts(line => !line.is_commissionable),
+    property_cents: sumCents(
+      lines
+        .filter(line => isPayAtProperty(line))
+        .map(line => line.amount_cents),
+    ),
   };
 }
 

@@ -311,6 +311,24 @@ export interface BookResult {
   raw: unknown;
 }
 
+/**
+ * Guest review read live from the provider (never persisted). Only the
+ * fields shown on the site; `source` says who wrote it (e.g. Nuitee or
+ * Tripadvisor) so the UI can label it.
+ */
+export interface ProviderGuestReview {
+  averageScore: number | null;
+  name: string | null;
+  country: string | null;
+  travelerType: string | null;
+  date: string | null;
+  headline: string | null;
+  language: string | null;
+  pros: string | null;
+  cons: string | null;
+  source: string | null;
+}
+
 export interface CancelResult {
   bookingId: string | null;
   status: ProviderCancelStatus;

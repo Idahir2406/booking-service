@@ -10,6 +10,7 @@ import { SharedAiModule } from "../shared/ai/shared-ai.module";
 import { envs } from "../shared/configs/envs";
 import { LegacyDbModule } from "../shared/legacy-db/legacy-db.module";
 import { ProviderAdminController } from "./admin/api/provider-admin.controller";
+import { ProviderGuestReviewsController } from "./api/provider-guest-reviews.controller";
 import { PROVIDER_CONTENT_REWRITE_QUEUE } from "./admin/domain/provider-async-status";
 import { parsePetsFacilityIds } from "./admin/domain/pet-facilities";
 import {
@@ -40,6 +41,7 @@ import { ProviderContentRewriteProcessor } from "./services/provider-content-rew
 import { ProviderContentRewriteService } from "./services/provider-content-rewrite.service";
 import { ProviderContentRewriteQueueService } from "./services/provider-content-rewrite-queue.service";
 import { ProviderCancellationPreviewService } from "./services/provider-cancellation-preview.service";
+import { ProviderGuestReviewsService } from "./services/provider-guest-reviews.service";
 import { ProviderNightAvailabilityService } from "./services/provider-night-availability.service";
 import { ProviderRoomImportService } from "./services/provider-room-import.service";
 import { ProviderRoomPhotosService } from "./services/provider-room-photos.service";
@@ -97,7 +99,7 @@ export function petFacilityConfigFromEnv(): PetFacilityConfig {
     RoomsModule,
     SharedAiModule,
   ],
-  controllers: [ProviderAdminController],
+  controllers: [ProviderAdminController, ProviderGuestReviewsController],
   providers: [
     { provide: NUITEE_CONFIG, useFactory: nuiteeConfigFromEnv },
     NuiteeClient,
@@ -119,6 +121,7 @@ export function petFacilityConfigFromEnv(): PetFacilityConfig {
     ProviderNightAvailabilityService,
     ProviderCancellationPreviewService,
     ProviderRoomPhotosService,
+    ProviderGuestReviewsService,
   ],
   exports: [
     ProviderContentRewriteService,

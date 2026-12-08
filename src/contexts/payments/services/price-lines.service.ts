@@ -53,6 +53,7 @@ export class PriceLinesService {
         is_optional: line.is_optional,
         is_commissionable: line.is_commissionable,
         is_penalizable: line.is_penalizable,
+        payable_at: line.payable_at ?? "online",
         metadata: line.metadata ?? null,
         created_by_type: actor.type,
         created_by_id: actor.id,

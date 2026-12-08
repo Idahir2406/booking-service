@@ -9,6 +9,7 @@ import {
   PROVIDER_NAME,
   type ProviderBookInput,
   type ProviderFacility,
+  type ProviderGuestReview,
   type ProviderHotel,
   type ProviderHotelRates,
   type ProviderHotelSearchQuery,
@@ -23,6 +24,7 @@ import {
   mapCancelResponse,
   mapFacilitiesResponse,
   mapHotelResponse,
+  mapHotelReviewsResponse,
   mapHotelSearchResponse,
   mapPrebookResponse,
   mapRatesResponse,
@@ -93,6 +95,19 @@ export class NuiteeProvider implements AccommodationProvider {
           api: NUITEE_API.DATA,
           method: "GET",
           path: "/data/hotel",
+          query: { hotelId },
+        }),
+      ),
+    );
+  }
+
+  getHotelReviews(hotelId: string): Promise<ProviderGuestReview[]> {
+    return this.call("getHotelReviews", async () =>
+      mapHotelReviewsResponse(
+        await this.client.request({
+          api: NUITEE_API.DATA,
+          method: "GET",
+          path: "/data/reviews",
           query: { hotelId },
         }),
       ),

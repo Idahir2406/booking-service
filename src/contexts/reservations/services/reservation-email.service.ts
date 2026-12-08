@@ -73,6 +73,7 @@ export class ReservationEmailService {
               typeof metadata.detail === "string" ? metadata.detail : null,
             amount_cents: Number(line.amount_cents ?? 0),
             is_optional: Boolean(line.is_optional),
+            pay_at_property: line.payable_at === "property",
           };
         },
       );
@@ -299,6 +300,17 @@ export class ReservationEmailService {
       reservation,
       site,
       details,
+    );
+    // The hotel gets no booking detail from V4P otherwise: dogs, cribs and
+    // what the traveler will pay at the hotel (extras, services).
+    await this.sendReservationEmail(
+      "provider_reservation_hotel",
+      reservation,
+      site,
+      {
+        ...details,
+        provider_hotel_email: (site.email ?? "").trim(),
+      },
     );
     await this.sendReservationEmail(
       "reservation_confirmed_admin",

@@ -76,7 +76,7 @@ export class ProviderNightAvailabilityService {
   async forSite(
     siteId: number,
     nights: readonly string[],
-    options: { roomId?: number; now?: Date } = {},
+    options: { roomId?: number; now?: Date; activeOnly?: boolean } = {},
   ): Promise<ProviderNightAvailabilityResult> {
     const empty: ProviderNightAvailabilityResult = {
       provider_site: false,
@@ -90,10 +90,11 @@ export class ProviderNightAvailabilityService {
       return empty;
     }
     const rooms = await this.roomRepository.find({
-      where:
-        options.roomId === undefined
-          ? { site_id: siteId }
-          : { site_id: siteId, id: options.roomId },
+      where: {
+        site_id: siteId,
+        ...(options.roomId === undefined ? {} : { id: options.roomId }),
+        ...(options.activeOnly === true ? { is_active: true } : {}),
+      },
       select: { id: true, provider_room_id: true },
     });
     const results = new Map<string, Set<string> | null>();

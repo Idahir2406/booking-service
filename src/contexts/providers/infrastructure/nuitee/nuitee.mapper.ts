@@ -24,6 +24,7 @@ import {
   type ProviderHotel,
   type ProviderHotelRates,
   type ProviderHotelSearchResult,
+  type ProviderGuestReview,
   type ProviderHotelSummary,
   type ProviderImage,
   type ProviderPetPolicy,
@@ -819,6 +820,33 @@ function facilityIdsOf(row: JsonRecord): number[] | null {
 }
 
 /** GET /data/facilities: `{ data: [{ facility_id, facility }] }` (tolerant). */
+/**
+ * GET /data/reviews → `{ data: [...] }`. Rows without any text (no headline,
+ * pros or cons) are dropped: nothing to show. Tolerant: unknown fields → null.
+ */
+export function mapHotelReviewsResponse(payload: unknown): ProviderGuestReview[] {
+  const reviews: ProviderGuestReview[] = [];
+  for (const row of records(dataOf(payload))) {
+    const review: ProviderGuestReview = {
+      averageScore: num(pick(row, "averageScore", "average_score")),
+      name: str(pick(row, "name")),
+      country: str(pick(row, "country")),
+      travelerType: str(pick(row, "type")),
+      date: str(pick(row, "date")),
+      headline: str(pick(row, "headline")),
+      language: str(pick(row, "language")),
+      pros: str(pick(row, "pros")),
+      cons: str(pick(row, "cons")),
+      source: str(pick(row, "source")),
+    };
+    if (review.headline === null && review.pros === null && review.cons === null) {
+      continue;
+    }
+    reviews.push(review);
+  }
+  return reviews;
+}
+
 export function mapFacilitiesResponse(payload: unknown): ProviderFacility[] {
   const facilities: ProviderFacility[] = [];
   const seen = new Set<number>();

@@ -9,6 +9,7 @@ import { BlocksService } from "../../blocks/services/blocks.service";
 import { addDays } from "../../ical/domain/ical-dates";
 import { LEGACY_PROFILE_MODE } from "../../providers/admin/domain/provider-import";
 import {
+  mergeSiteNights,
   PROVIDER_AVAILABILITY_ERROR,
   PROVIDER_AVAILABILITY_MAX_NIGHTS,
   type ProviderNightCell,
@@ -31,6 +32,16 @@ export const PUBLIC_PROVIDER_NIGHTS_HORIZON_DAYS = 365;
 
 export interface PublicRoomProviderNights {
   room_id: number;
+  from: string;
+  to: string;
+  adults: number;
+  checked_at: string | null;
+  provider_error: boolean;
+  nights: ProviderNightCell[];
+}
+
+export interface PublicSiteProviderNights {
+  site_id: number;
   from: string;
   to: string;
   adults: number;
@@ -167,6 +178,43 @@ export class ReservationOccupancyService {
       checked_at: result.checked_at,
       provider_error: result.provider_error,
       nights: result.rooms.find(row => row.room_id === roomId)?.nights ?? [],
+    };
+  }
+
+  /**
+   * /reservar step 1 picker of a provider site before a room is chosen:
+   * same searches and cache as the room picker (one 1-night search per
+   * night returns every room), merged per night (any room with an offer).
+   */
+  async getPublicSiteProviderNights(
+    siteId: number,
+    from: unknown,
+  ): Promise<PublicSiteProviderNights> {
+    const today = new Date().toISOString().slice(0, 10);
+    const requested = parseOccupancyRange(from, from);
+    if (!requested.ok) {
+      throw new BadRequestException(requested.error);
+    }
+    const start = [requested.from, today].sort().at(-1) ?? today;
+    if (start > addDays(today, PUBLIC_PROVIDER_NIGHTS_HORIZON_DAYS)) {
+      throw new BadRequestException(PROVIDER_AVAILABILITY_ERROR.TOO_LONG);
+    }
+    const to = addDays(start, PROVIDER_AVAILABILITY_MAX_NIGHTS - 1);
+    const nights = getNightDatesUtc(start, addDays(to, 1));
+    const result = await this.providerNights.forSite(siteId, nights, {
+      activeOnly: true,
+    });
+    if (!result.provider_site) {
+      throw new NotFoundException(`provider site ${siteId} not found`);
+    }
+    return {
+      site_id: siteId,
+      from: start,
+      to,
+      adults: result.adults,
+      checked_at: result.checked_at,
+      provider_error: result.provider_error,
+      nights: mergeSiteNights(nights, result.rooms),
     };
   }
 

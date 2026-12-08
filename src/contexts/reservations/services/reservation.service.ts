@@ -9,6 +9,12 @@ import type {
 } from "../../payments/domain/reservation-snapshot";
 import type { DogCompatibilityResult } from "../../pet-policies/domain/dog-compatibility";
 import type { UnitPetPolicyEntity } from "../../pet-policies/entities/unit-pet-policy.entity";
+import type { ProviderBookingRecord } from "../../provider-reservations/domain/provider-reservation.types";
+import type {
+  PrebookResult,
+  ProviderRateOffer,
+} from "../../providers/domain/provider.types";
+import type { ProviderPropertyEntity } from "../../providers/entities/provider-property.entity";
 import type { RoomExtraEntity } from "../../rooms/entities/room-extra.entity";
 import type { ResolvedBoardOption } from "../../rooms/services/room-board-options.service";
 import type { StripeService } from "../../stripe/services/stripe.service";
@@ -38,40 +44,10 @@ import { AvailabilityEntity } from "../../availability/entities/availability.ent
 import { AvailabilityService } from "../../availability/services/availability.service";
 import { BlocksService } from "../../blocks/services/blocks.service";
 import { IcalCronsService } from "../../ical/services/ical-crons.service";
-import {
-  buildDogRemarks,
-  clientReferenceFor,
-} from "../../provider-reservations/domain/provider-reservation.util";
-import type { ProviderBookingRecord } from "../../provider-reservations/domain/provider-reservation.types";
-import {
-  PROVIDER_RATE_LIMITED_CODE,
-  ProviderError,
-  ProviderOfferExpiredError,
-  ProviderRateLimitedError,
-  ProviderUnavailableError,
-} from "../../providers/domain/provider.errors";
-import type {
-  PrebookResult,
-  ProviderRateOffer,
-} from "../../providers/domain/provider.types";
-import {
-  decideProviderRoomPrice,
-  needsProviderReconfirmation,
-} from "../../providers/domain/provider-room-pricing";
-import { providerBoardCodeFor } from "../../providers/domain/provider-room-match";
-import { ProviderOfferEntity } from "../../providers/entities/provider-offer.entity";
-import type { ProviderPropertyEntity } from "../../providers/entities/provider-property.entity";
-import {
-  PROVIDER_LIVE_REASON,
-  type ProviderLiveCancellation,
-  ProviderRoomRatesService,
-  resolveChildrenAges,
-  toLiveCancellation,
-} from "../../providers/services/provider-room-rates.service";
-import { isProviderMode } from "../../site-wizard/utils/provider-managed.utils";
 import { type Actor, actors } from "../../payments/domain/audit-actor";
 import {
   buildCheckoutPriceLines,
+  isPayAtProperty,
   type PriceLineDraft,
   summarizePriceLines,
 } from "../../payments/domain/price-lines";
@@ -88,11 +64,36 @@ import {
   ReservationEconomicsService,
 } from "../../payments/services/reservation-economics.service";
 import { centsToDecimal, toCents } from "../../payments/utils/money.util";
+import {
+  buildProviderRemarks,
+  clientReferenceFor,
+} from "../../provider-reservations/domain/provider-reservation.util";
+import {
+  PROVIDER_RATE_LIMITED_CODE,
+  ProviderError,
+  ProviderOfferExpiredError,
+  ProviderRateLimitedError,
+  ProviderUnavailableError,
+} from "../../providers/domain/provider.errors";
+import { providerBoardCodeFor } from "../../providers/domain/provider-room-match";
+import {
+  decideProviderRoomPrice,
+  needsProviderReconfirmation,
+} from "../../providers/domain/provider-room-pricing";
+import { ProviderOfferEntity } from "../../providers/entities/provider-offer.entity";
+import {
+  PROVIDER_LIVE_REASON,
+  type ProviderLiveCancellation,
+  ProviderRoomRatesService,
+  resolveChildrenAges,
+  toLiveCancellation,
+} from "../../providers/services/provider-room-rates.service";
 import { RoomBoardOptionsService } from "../../rooms/services/room-board-options.service";
 import { RoomExtrasService } from "../../rooms/services/room-extras.service";
 import { RoomsService } from "../../rooms/services/rooms.service";
 import { envs } from "../../shared/configs/envs";
 import { MysqlService } from "../../shared/services/mysql.service";
+import { isProviderMode } from "../../site-wizard/utils/provider-managed.utils";
 import { parseArrivalTime } from "../../site-wizard/utils/site-schedule.utils";
 import { stripeIdempotencyKeys } from "../../stripe/utils/stripe-idempotency.util";
 import { TravelerDogsService } from "../../traveler-dogs/services/traveler-dogs.service";
@@ -256,14 +257,19 @@ export interface PublicPriceLine {
   is_optional: boolean;
   is_commissionable: boolean;
   is_penalizable: boolean;
+  /** Paid at the hotel, outside total_cents (provider sites). */
+  pay_at_property: boolean;
 }
 
 /** Traveler-facing totals (no V4P commission: A2, internal only). */
 export interface QuoteTotals {
+  /** Charged online. */
   total_cents: number;
   mandatory_cents: number;
   optional_cents: number;
   penalizable_cents: number;
+  /** Paid at the hotel, never charged by V4P (provider sites). */
+  pay_at_property_cents: number;
 }
 
 /**
@@ -386,6 +392,7 @@ function toPublicLine(line: PriceLineDraft): PublicPriceLine {
     is_optional: line.is_optional,
     is_commissionable: line.is_commissionable,
     is_penalizable: line.is_penalizable,
+    pay_at_property: isPayAtProperty(line),
   };
 }
 
@@ -521,6 +528,7 @@ export function buildPricedQuote(
       mandatory_cents: totals.total_cents - totals.optional_cents,
       optional_cents: totals.optional_cents,
       penalizable_cents: totals.penalizable_cents,
+      pay_at_property_cents: totals.property_cents,
     },
     compatibility: outcome.compatibility,
     dog_policy: toPublicDogPolicy(
@@ -792,108 +800,108 @@ export class ReservationService {
     // Provider rooms: no availability rows, blocks, overlaps nor host
     // Stripe Connect (V4P is merchant of record); checked live below.
     const providerSite =
-      isProviderMode((site as Site & { profile_mode?: unknown }).profile_mode) ||
-      Boolean(room.provider_room_id);
+      isProviderMode(
+        (site as Site & { profile_mode?: unknown }).profile_mode,
+      ) || Boolean(room.provider_room_id);
     let minNights: number | null = null;
     let maxNights: number | null = null;
     if (!providerSite) {
-    const nightDates = getNightDatesUtc(dto.checkin, dto.checkout);
-    const lastNight = nightDates.at(-1);
-    const availabilityRows =
-      lastNight === undefined
-        ? []
-        : await this.availabilityService.findByRoomAndIsoRange(
-            dto.room_id,
-            dto.checkin,
-            lastNight,
-          );
+      const nightDates = getNightDatesUtc(dto.checkin, dto.checkout);
+      const lastNight = nightDates.at(-1);
+      const availabilityRows =
+        lastNight === undefined
+          ? []
+          : await this.availabilityService.findByRoomAndIsoRange(
+              dto.room_id,
+              dto.checkin,
+              lastNight,
+            );
 
-    const availabilityByDate = new Map(
-      availabilityRows.map(row => [this.formatIsoDate(row.date), row]),
-    );
-
-    const missingDates = nightDates.filter(
-      date => !availabilityByDate.has(date),
-    );
-    if (missingDates.length > 0) {
-      errors.push("No hay disponibilidad para las fechas seleccionadas.");
-    }
-
-    const unavailableDates = nightDates.filter(date => {
-      const row = availabilityByDate.get(date);
-      return row !== undefined && !row.is_available && !ownNights.has(date);
-    });
-    if (unavailableDates.length > 0) {
-      errors.push("Una o más fechas seleccionadas no están disponibles.");
-    }
-
-    const checkinRow = availabilityByDate.get(dto.checkin);
-    minNights = checkinRow?.min_nights ?? null;
-    maxNights = checkinRow?.max_nights ?? null;
-
-    if (minNights !== null && nights < minNights) {
-      errors.push(`La estancia mínima es de ${minNights} noches.`);
-    }
-
-    if (maxNights !== null && nights > maxNights) {
-      errors.push(`La estancia máxima es de ${maxNights} noches.`);
-    }
-
-    const blocking = await this.blocksService.find_blocking_overlap(
-      dto.site_id,
-      dto.room_id,
-      dto.checkin,
-      dto.checkout,
-    );
-    if (blocking) {
-      errors.push(
-        `Fechas bloqueadas del ${blocking.start_date} al ${blocking.end_date}.`,
+      const availabilityByDate = new Map(
+        availabilityRows.map(row => [this.formatIsoDate(row.date), row]),
       );
-    }
 
-    const overlappingReservation = await this.findOverlappingReservation(
-      dto.site_id,
-      dto.room_id,
-      dto.checkin,
-      dto.checkout,
-      undefined,
-      excluded?.id,
-    );
-    if (overlappingReservation) {
-      errors.push(
-        `Ya existe una reserva activa del ${overlappingReservation.checkin} al ${overlappingReservation.checkout}.`,
+      const missingDates = nightDates.filter(
+        date => !availabilityByDate.has(date),
       );
-    }
+      if (missingDates.length > 0) {
+        errors.push("No hay disponibilidad para las fechas seleccionadas.");
+      }
 
-    const hostUserId = site.user_id ?? 0;
-    if (options.skipHostPaymentCheck) {
-      // F-PV7b: change of a paid stay; V4P vets the host of an alternative.
-    } else if (hostUserId) {
-      try {
-        const connectStatus =
-          await this.stripeService.getConnectStatus(hostUserId);
-        if (!connectStatus.can_use_reservations) {
+      const unavailableDates = nightDates.filter(date => {
+        const row = availabilityByDate.get(date);
+        return row !== undefined && !row.is_available && !ownNights.has(date);
+      });
+      if (unavailableDates.length > 0) {
+        errors.push("Una o más fechas seleccionadas no están disponibles.");
+      }
+
+      const checkinRow = availabilityByDate.get(dto.checkin);
+      minNights = checkinRow?.min_nights ?? null;
+      maxNights = checkinRow?.max_nights ?? null;
+
+      if (minNights !== null && nights < minNights) {
+        errors.push(`La estancia mínima es de ${minNights} noches.`);
+      }
+
+      if (maxNights !== null && nights > maxNights) {
+        errors.push(`La estancia máxima es de ${maxNights} noches.`);
+      }
+
+      const blocking = await this.blocksService.find_blocking_overlap(
+        dto.site_id,
+        dto.room_id,
+        dto.checkin,
+        dto.checkout,
+      );
+      if (blocking) {
+        errors.push(
+          `Fechas bloqueadas del ${blocking.start_date} al ${blocking.end_date}.`,
+        );
+      }
+
+      const overlappingReservation = await this.findOverlappingReservation(
+        dto.site_id,
+        dto.room_id,
+        dto.checkin,
+        dto.checkout,
+        undefined,
+        excluded?.id,
+      );
+      if (overlappingReservation) {
+        errors.push(
+          `Ya existe una reserva activa del ${overlappingReservation.checkin} al ${overlappingReservation.checkout}.`,
+        );
+      }
+
+      const hostUserId = site.user_id ?? 0;
+      if (options.skipHostPaymentCheck) {
+        // F-PV7b: change of a paid stay; V4P vets the host of an alternative.
+      } else if (hostUserId) {
+        try {
+          const connectStatus =
+            await this.stripeService.getConnectStatus(hostUserId);
+          if (!connectStatus.can_use_reservations) {
+            errors.push(
+              "El anfitrión aún no puede recibir pagos. Inténtalo más tarde.",
+            );
+          } else if (this.hostPayoutBlock) {
+            const block =
+              await this.hostPayoutBlock.getHostPayoutBlock(hostUserId);
+            if (block.blocked) {
+              errors.push(
+                "El alojamiento no admite nuevas reservas temporalmente.",
+              );
+            }
+          }
+        } catch {
           errors.push(
             "El anfitrión aún no puede recibir pagos. Inténtalo más tarde.",
           );
-        } else if (this.hostPayoutBlock) {
-          const block =
-            await this.hostPayoutBlock.getHostPayoutBlock(hostUserId);
-          if (block.blocked) {
-            errors.push(
-              "El alojamiento no admite nuevas reservas temporalmente.",
-            );
-          }
         }
-      } catch {
-        errors.push(
-          "El anfitrión aún no puede recibir pagos. Inténtalo más tarde.",
-        );
+      } else {
+        errors.push("El anfitrión no está configurado para recibir reservas.");
       }
-    } else {
-      errors.push("El anfitrión no está configurado para recibir reservas.");
-    }
-
     }
 
     const rate = Math.max(nightlyRate, 0);
@@ -975,6 +983,8 @@ export class ReservationService {
         nightlyRateCents: toCents(rate),
         nights,
         guests: dto.guests,
+        // Provider: the board is booked with the Nuitee rate of that board
+        // (accommodation price), never priced by the wizard.
         board:
           resolvedBoard === null
             ? null
@@ -983,7 +993,12 @@ export class ReservationService {
                 code: resolvedBoard.code,
                 name: resolvedBoard.name,
                 is_included: resolvedBoard.is_included,
-                price_cents: toCents(resolvedBoard.price),
+                // Provider: un régimen incluido no cobra nada extra; uno con precio propio se paga en el hotel
+                // (payAtProperty), igual que el resto de extras del proveedor.
+                price_cents:
+                  providerSite && resolvedBoard.is_included
+                    ? 0
+                    : toCents(resolvedBoard.price),
               },
         dogs: dto.dogs ?? null,
         legacyPets: dto.pets ?? 0,
@@ -996,6 +1011,7 @@ export class ReservationService {
         roomExtras,
         cribsRequested: dto.cribs ?? 0,
         cribOffer: dogContext.cribOffer,
+        payAtProperty: providerSite,
       },
     });
     quote.crib_offer = dogContext.cribOffer;
@@ -1161,7 +1177,7 @@ export class ReservationService {
         return decision.repriced ? [] : [line];
       }
       if (!decision.repriced) {
-        return [{ ...line, metadata: { ...(line.metadata ?? {}), ...providerMeta } }];
+        return [{ ...line, metadata: { ...line.metadata, ...providerMeta } }];
       }
       return [
         {
@@ -1170,7 +1186,7 @@ export class ReservationService {
           amount_cents: decision.accommodationCents,
           unit_amount_cents: Math.round(decision.accommodationCents / nights),
           metadata: {
-            ...(line.metadata ?? {}),
+            ...line.metadata,
             ...providerMeta,
             markup_rate: markupRate,
             markup_cents: decision.accommodationCents - netCents,
@@ -1187,6 +1203,7 @@ export class ReservationService {
       mandatory_cents: totalCents - internal.totals.optional_cents,
       optional_cents: internal.totals.optional_cents,
       penalizable_cents: internal.totals.penalizable_cents,
+      pay_at_property_cents: internal.totals.property_cents,
     };
     quote.base_subtotal = centsToDecimal(
       decision.repriced ? decision.accommodationCents : accommodationCents,
@@ -1195,9 +1212,10 @@ export class ReservationService {
     quote.total = totalDecimal;
 
     const accepted = dto.accepted_price_cents;
-    const policies = prebook.offer.cancellationPolicies.length
-      ? prebook.offer.cancellationPolicies
-      : offer.cancellationPolicies;
+    const policies =
+      prebook.offer.cancellationPolicies.length > 0
+        ? prebook.offer.cancellationPolicies
+        : offer.cancellationPolicies;
     quote.provider = {
       board_name: prebook.offer.boardName ?? offer.boardName,
       refundable: prebook.offer.refundableTag
@@ -1317,14 +1335,25 @@ export class ReservationService {
             | { code?: unknown }
             | undefined
         )?.code;
-        if (code === "provider_unavailable_dates") {
-          view.reason = "no_offer";
-        } else if (code === PROVIDER_RATE_LIMITED_CODE) {
-          view.reason = PROVIDER_RATE_LIMITED_CODE;
-        } else if (code === "provider_unavailable") {
-          view.reason = "provider_error";
-        } else {
-          throw error;
+        switch (code) {
+          case "provider_unavailable_dates": {
+            view.reason = "no_offer";
+
+            break;
+          }
+          case PROVIDER_RATE_LIMITED_CODE: {
+            view.reason = PROVIDER_RATE_LIMITED_CODE;
+
+            break;
+          }
+          case "provider_unavailable": {
+            view.reason = "provider_error";
+
+            break;
+          }
+          default: {
+            throw error;
+          }
         }
       }
       result.rooms.push(view);
@@ -1407,8 +1436,8 @@ export class ReservationService {
     quote: QuoteReservationResult,
     travelerUserId: number,
   ) {
-    const internal = quote.internal as QuoteInternal;
-    const provider = internal.provider as ProviderQuoteInternal;
+    const internal = quote.internal!;
+    const provider = internal.provider!;
     if (quote.provider?.requires_reconfirmation) {
       throw new ConflictException({
         code: "provider_price_changed",
@@ -1447,21 +1476,30 @@ export class ReservationService {
         firstName: firstName ?? dto.guest_name.trim(),
         lastName: rest.join(" ") || (firstName ?? ""),
         email: dto.guest_email.trim(),
-        phone: dto.guest_phone?.trim() || null,
+        phone: dto.guest_phone.trim() || null,
       },
       adults: provider.adults,
       children_ages: provider.childrenAges,
       dogs,
-      remarks: buildDogRemarks(dogs, internal.pets),
+      remarks: buildProviderRemarks(
+        dogs,
+        internal.pets,
+        internal.lines
+          .filter(line => isPayAtProperty(line))
+          .map(line => ({
+            description: line.description,
+            amount_cents: line.amount_cents,
+          })),
+      ),
       authorized_at: null,
       booking_started_at: null,
       hotel_confirmation_code: null,
       booking: null,
       failure: null,
     };
-    const timezone =
-      (provider.property.content_snapshot as { timezone?: unknown } | null)
-        ?.timezone;
+    const timezone = (
+      provider.property.content_snapshot as { timezone?: unknown } | null
+    )?.timezone;
     const actor = actors.traveler(travelerUserId > 0 ? travelerUserId : null);
     const reservation = await this.reservationRepository.manager.transaction(
       async manager => {

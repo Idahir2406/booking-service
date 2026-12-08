@@ -9,7 +9,11 @@ import type {
   SnapshotSelectedService,
 } from "../../payments/domain/reservation-snapshot";
 
-import { type PriceLineDraft } from "../../payments/domain/price-lines";
+import {
+  type PriceLineDraft,
+  type PriceLinesSummary,
+  summarizePriceLines,
+} from "../../payments/domain/price-lines";
 import {
   DOG_SUPPLEMENT_MODE_LABEL,
   dogSupplementFormula,
@@ -26,6 +30,10 @@ import {
   serviceFormula,
   type ServiceSelectionType,
 } from "../../payments/domain/reservation-pricing";
+import {
+  PRICE_LINE_PAYABLE_AT,
+  PRICE_LINE_TYPE,
+} from "../../payments/entities/reservation-price-line.entity";
 import {
   type Cents,
   formatMoney,
@@ -127,6 +135,11 @@ export interface QuotePricingInput {
   cribsRequested?: number;
   /** Site crib offer (null = no cribs offered). */
   cribOffer?: CribOffer | null;
+  /**
+   * Provider sites: extras, paid services and paid cribs are paid at the
+   * hotel (payable_at 'property'), outside the online total.
+   */
+  payAtProperty?: boolean;
 }
 
 /** Crib offer of the site (site_settings.cribs_*), public in the quote. */
@@ -152,6 +165,8 @@ export interface AvailableServiceOption {
   requires_dogs: boolean;
   selected: boolean;
   quantity: number;
+  /** Paid at the hotel, not charged online (provider sites). */
+  pay_at_property: boolean;
 }
 
 export interface AvailableExtraOption {
@@ -164,6 +179,8 @@ export interface AvailableExtraOption {
   estimated_amount_cents: Cents;
   estimated_detail: string;
   selected: boolean;
+  /** Paid at the hotel, not charged online (provider sites). */
+  pay_at_property: boolean;
 }
 
 export interface QuotePricingOutcome {
@@ -391,6 +408,38 @@ function resolveExtras(
   return selected;
 }
 
+/** Line types a provider site leaves to the hotel (board supplement, extras incl. cribs, services). */
+const PAY_AT_PROPERTY_LINE_TYPES: ReadonlySet<PriceLineDraft["type"]> = new Set<
+  PriceLineDraft["type"]
+>([
+  PRICE_LINE_TYPE.BOARD,
+  PRICE_LINE_TYPE.EXTRA,
+  PRICE_LINE_TYPE.DOG_SERVICE,
+  PRICE_LINE_TYPE.ADDITIONAL_SERVICE,
+]);
+
+/**
+ * Provider sites: extras (cribs too), dog services and additional services
+ * are paid at the hotel. They stay in the breakdown with payable_at
+ * 'property', so the online total, commission and refunds ignore them.
+ */
+export function markPayAtProperty(pricing: {
+  lines: PriceLineDraft[];
+  totals: PriceLinesSummary;
+}): { lines: PriceLineDraft[]; totals: PriceLinesSummary } {
+  const lines = pricing.lines.map(line =>
+    PAY_AT_PROPERTY_LINE_TYPES.has(line.type)
+      ? {
+          ...line,
+          payable_at: PRICE_LINE_PAYABLE_AT.PROPERTY,
+          is_commissionable: false,
+          is_penalizable: false,
+        }
+      : line,
+  );
+  return { lines, totals: summarizePriceLines(lines) };
+}
+
 function lineAmountOf(
   lines: readonly PriceLineDraft[],
   predicate: (line: PriceLineDraft) => boolean,
@@ -430,7 +479,7 @@ export function assembleQuotePricing(
       }
     : null;
 
-  const pricing = priceReservation({
+  const priced = priceReservation({
     stay,
     room: {
       id: input.roomId,
@@ -451,6 +500,9 @@ export function assembleQuotePricing(
         : null,
     touristTax: null,
   });
+  const pricing =
+    input.payAtProperty === true ? markPayAtProperty(priced) : priced;
+  const payAtProperty = input.payAtProperty === true;
 
   const supplementTotal = lineAmountOf(
     pricing.lines,
@@ -489,6 +541,7 @@ export function assembleQuotePricing(
       requires_dogs: isPerPetMode(option.pricing_mode),
       selected: chosen !== undefined,
       quantity: chosen?.quantity ?? 1,
+      pay_at_property: payAtProperty,
     };
   });
 
@@ -505,6 +558,7 @@ export function assembleQuotePricing(
         estimated_amount_cents: extra.price_cents * formula.multiplier,
         estimated_detail: formula.detail,
         selected: selectedExtras.some(item => item.id === extra.id),
+        pay_at_property: payAtProperty,
       };
     },
   );

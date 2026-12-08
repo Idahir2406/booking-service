@@ -26,6 +26,10 @@ import { InternalApiKeyGuard } from "../../shared/guards/internal-api-key.guard"
 import { CreateRoomDto } from "../dto/create-room.dto";
 import { UpdateRoomDto } from "../dto/update-room.dto";
 import { RoomEntity } from "../entities/room.entity";
+import {
+  PublicRoomDogPolicy,
+  RoomDogPolicyPublicService,
+} from "../services/room-dog-policy-public.service";
 import { RoomsService } from "../services/rooms.service";
 import { auditableRoom } from "../utils/room-audit.util";
 
@@ -43,6 +47,7 @@ export class RoomsController {
   constructor(
     private readonly roomsService: RoomsService,
     private readonly siteAuditService: SiteAuditService,
+    private readonly roomDogPolicyPublic: RoomDogPolicyPublicService,
   ) {}
 
   /** Accommodation history entry (host panel, or admino with x-actor-*). */
@@ -97,10 +102,17 @@ export class RoomsController {
   }
 
   @Get("by-site/:site_id/public")
-  findActiveBySite(
+  async findActiveBySite(
     @Param("site_id", ParseIntPipe) siteId: number,
-  ): Promise<RoomEntity[]> {
-    return this.roomsService.findActiveBySite(siteId);
+  ): Promise<Array<RoomEntity & { dog_policy: PublicRoomDogPolicy | null }>> {
+    const rooms = await this.roomsService.findActiveBySite(siteId);
+    const policies = await this.roomDogPolicyPublic.summarizeByRoomIds(
+      rooms.map(room => room.id),
+    );
+    return rooms.map(room => ({
+      ...room,
+      dog_policy: policies.get(room.id) ?? null,
+    }));
   }
 
   @Patch(":id")

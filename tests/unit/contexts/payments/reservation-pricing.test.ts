@@ -385,3 +385,89 @@ describe("Stripe Checkout line_items (one per price line)", () => {
     expect(mismatch.line_items[0].price_data.unit_amount).toBe(10_001);
   });
 });
+
+describe("pay at property (provider sites)", () => {
+  const selections = {
+    dogs: [
+      { weight_kg: 5, is_ppp: false },
+      { weight_kg: 7, is_ppp: false },
+    ],
+    policy: dogPolicy(),
+    serviceSelections: [{ type: "dog_supply" as const, id: 11, quantity: 2 }],
+    extraSelections: [{ id: 21 }],
+    dogServices: [
+      {
+        type: "dog_supply" as const,
+        id: 11,
+        name: "Comedero",
+        price_cents: 300,
+        pricing_mode: "per_pet_stay" as const,
+      },
+    ],
+    roomExtras: [
+      {
+        id: 21,
+        name: "Desayuno en habitación",
+        description: null,
+        price_cents: 400,
+        pricing_mode: "per_night_per_guest" as const,
+      },
+    ],
+  };
+
+  it("keeps services and extras out of the online total", () => {
+    const online = assembleQuotePricing(pricingInput(selections));
+    const hotel = assembleQuotePricing(
+      pricingInput({ ...selections, payAtProperty: true }),
+    );
+    // Suplemento de régimen (1500 × 2 noches) + dog service (1200) + extra (1600): todo a la cuenta del hotel.
+    expect(hotel.pricing.totals.property_cents).toBe(3000 + 1200 + 1600);
+    expect(hotel.pricing.totals.total_cents).toBe(
+      online.pricing.totals.total_cents - (3000 + 2800),
+    );
+    const paidAtHotel = hotel.pricing.lines.filter(
+      line => line.payable_at === "property",
+    );
+    expect(paidAtHotel.map(line => line.type).sort()).toEqual([
+      "board",
+      "dog_service",
+      "extra",
+    ]);
+    expect(paidAtHotel.every(line => !line.is_commissionable)).toBe(true);
+    expect(hotel.availableServices[0]?.pay_at_property).toBe(true);
+    expect(hotel.availableExtras[0]?.pay_at_property).toBe(true);
+    expect(online.availableExtras[0]?.pay_at_property).toBe(false);
+  });
+
+  it("summarizePriceLines leaves property lines out of every base", () => {
+    const totals = summarizePriceLines([
+      {
+        amount_cents: 10_000,
+        is_optional: false,
+        is_commissionable: true,
+        is_penalizable: true,
+      },
+      {
+        amount_cents: 500,
+        is_optional: true,
+        is_commissionable: false,
+        is_penalizable: false,
+        payable_at: "property",
+      },
+    ]);
+    expect(totals).toMatchObject({
+      total_cents: 10_000,
+      commissionable_cents: 10_000,
+      optional_cents: 0,
+      property_cents: 500,
+    });
+  });
+
+  it("the public quote exposes the hotel total and flags the lines", () => {
+    const quote = pricedQuote({ ...selections, payAtProperty: true });
+    expect(quote.totals?.pay_at_property_cents).toBe(3000 + 2800);
+    expect(quote.price_lines?.filter(line => line.pay_at_property).length).toBe(
+      3,
+    );
+  });
+});

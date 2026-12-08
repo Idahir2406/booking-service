@@ -57,10 +57,7 @@ import { SiteReviewWizardService } from "../services/site-review-wizard.service"
 import { SiteServicesWizardService } from "../services/site-services-wizard.service";
 import { SiteUnitsWizardService } from "../services/site-units-wizard.service";
 import { SiteWizardService } from "../services/site-wizard.service";
-import {
-  lockProviderPropertyFields,
-  stripServicePrices,
-} from "../utils/provider-managed.utils";
+import { lockProviderPropertyFields } from "../utils/provider-managed.utils";
 import {
   parseOptionalUserId,
   parsePublishInput,
@@ -374,17 +371,15 @@ export class SiteWizardController {
     @Body() body: unknown,
     @Headers() headers: RequestHeaders,
   ): Promise<WizardServicesPayload> {
-    // Provider profiles: services yes, prices no (stripped, not rejected).
-    const input = (await this.providerManagedSites.isProviderSite(siteId))
-      ? stripServicePrices(body)
-      : body;
+    // Provider profiles keep their prices too: in /reservar they are
+    // "a pagar en el hotel" (never charged online).
     return this.track(
       siteId,
       headers,
       SITE_AUDIT_ACTION.SERVICES_UPDATED,
       async () =>
         auditableServices(await this.siteServicesWizardService.get(siteId)),
-      () => this.siteServicesWizardService.update(siteId, input),
+      () => this.siteServicesWizardService.update(siteId, body),
     );
   }
 
