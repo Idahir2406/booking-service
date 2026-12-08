@@ -116,23 +116,3 @@ export function providerUnitBody(
   }
   return { merged, fields };
 }
-
-/**
- * An imported room created inactive only for lack of a reference price
- * (price 0) goes live when the host gives it a price. Rooms deactivated for
- * another reason (delisted by the provider) already had a price, so they
- * stay inactive.
- */
-export function shouldActivateOnPrice(
-  room: { is_active: boolean; price_per_night: number },
-  nextPrice: number | null | undefined,
-): boolean {
-  const previous = Number(room.price_per_night);
-  const next = Number(nextPrice);
-  return (
-    !room.is_active &&
-    !(Number.isFinite(previous) && previous > 0) &&
-    Number.isFinite(next) &&
-    next > 0
-  );
-}

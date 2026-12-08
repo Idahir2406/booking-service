@@ -52,6 +52,7 @@ import {
   summarizePriceLines,
 } from "../../payments/domain/price-lines";
 import {
+  accommodationDetail,
   type PricedExtraOption,
   priceLineDetail,
 } from "../../payments/domain/reservation-pricing";
@@ -1187,6 +1188,10 @@ export class ReservationService {
           unit_amount_cents: Math.round(decision.accommodationCents / nights),
           metadata: {
             ...line.metadata,
+            detail: accommodationDetail(
+              nights,
+              Math.round(decision.accommodationCents / nights),
+            ),
             ...providerMeta,
             markup_rate: markupRate,
             markup_cents: decision.accommodationCents - netCents,

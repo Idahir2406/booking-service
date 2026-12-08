@@ -295,8 +295,8 @@ export function planRoomImport(input: RoomImportPlanInput): RoomImportPlan {
 
     if (!current) {
       sortOrder += SORT_ORDER_STEP;
-      const priced = hasPrice(price);
-      const isActive = input.mode === ROOM_IMPORT_MODE.IMPORT && priced;
+      // Active regardless of price: Nuitee sells the room per night and the
+      // sell price is live, so a missing reference price must not hide it.
       plan.creates.push({
         providerRoomId: providerRoom.id,
         name: name.slice(0, 255),
@@ -305,19 +305,15 @@ export function planRoomImport(input: RoomImportPlanInput): RoomImportPlan {
         maxChildren,
         maxPets: input.maxPets,
         bathrooms: DEFAULT_ROOM_BATHROOMS,
-        isActive,
-        pricePerNight: priced ? price : 0,
+        isActive: true,
+        pricePerNight: hasPrice(price) ? price : 0,
         siteUnitId: pickSiteUnitId(input.catalog, maxGuests),
         sortOrder,
         snapshot: withRewriteFlag(snapshot, rewritten !== undefined),
       });
       if (input.mode === ROOM_IMPORT_MODE.SYNC) {
         plan.changes.push(
-          `Habitación nueva del proveedor "${name}" creada inactiva${priced ? "" : " y sin precio"}: revísala y actívala.`,
-        );
-      } else if (!priced) {
-        plan.changes.push(
-          `Habitación "${name}" sin tarifa de referencia: creada inactiva, pendiente de precio.`,
+          `Habitación nueva del proveedor "${name}" creada y activa: revisa su ficha.`,
         );
       }
       continue;
@@ -351,16 +347,14 @@ export function planRoomImport(input: RoomImportPlanInput): RoomImportPlan {
       patch.max_children = maxChildren;
     }
     // Price is never overwritten; a room still pending its first price
-    // (0, never edited) takes the reference one.
+    // (0, never edited) takes the reference one. is_active is a host choice:
+    // the import never flips it.
     if (
       !hasPrice(Number(current.price_per_night)) &&
       !edited(current, "price_per_night") &&
       hasPrice(price)
     ) {
       patch.price_per_night = price;
-      if (input.mode === ROOM_IMPORT_MODE.IMPORT && !current.is_active) {
-        patch.is_active = true;
-      }
     }
     plan.updates.push({
       roomId: current.id,

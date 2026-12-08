@@ -37,7 +37,6 @@ import { SiteSettingsEntity } from "../entities/site-settings.entity";
 import {
   PROVIDER_UNIT_EDITABLE_FIELDS,
   providerUnitBody,
-  shouldActivateOnPrice,
 } from "../utils/provider-managed.utils";
 import {
   buildCopyNames,
@@ -204,16 +203,6 @@ export class SiteUnitsWizardService {
     const { merged, fields } = providerUnitBody(body, current);
     const input = unwrap(parseUnitInput(merged));
     const sent = new Set<string>(fields);
-    // Imported inactive only for lack of a price: the host's price makes it bookable.
-    const activate =
-      sent.has("price_per_night") &&
-      shouldActivateOnPrice(
-        {
-          is_active: Boolean(room.is_active),
-          price_per_night: Number(room.price_per_night),
-        },
-        input.price_per_night,
-      );
 
     await this.legacyDb.transaction(async manager => {
       await this.lockSite(manager, siteId);
@@ -227,7 +216,6 @@ export class SiteUnitsWizardService {
           ...(sent.has("price_per_night")
             ? { price_per_night: input.price_per_night }
             : {}),
-          ...(activate ? { is_active: true } : {}),
           ...(sent.has("board_options")
             ? { board_options: toBoardOptionDtos(input.board_options) }
             : {}),

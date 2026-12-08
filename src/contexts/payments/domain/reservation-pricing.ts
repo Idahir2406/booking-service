@@ -563,3 +563,12 @@ export function priceLineDetail(line: PriceLineDraft): string | null {
   const detail = line.metadata?.detail;
   return typeof detail === "string" && detail !== "" ? detail : null;
 }
+
+/**
+ * Detalle "N noches × precio" de la línea de alojamiento. Se recalcula cuando el precio
+ * del proveedor cambia la línea (provider repriced): el texto guardado al construir la
+ * cotización usa el precio por noche almacenado, no el total live.
+ */
+export function accommodationDetail(nights: number, unitCents: Cents): string {
+  return `${plural(nights, "noche", "noches")} × ${money(unitCents)}`;
+}
